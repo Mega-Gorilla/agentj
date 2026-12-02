@@ -1,0 +1,524 @@
+{
+  "keys": [
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.0.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "claude"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.1.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "claude"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.2.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "claude"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.3.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "claude"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.4.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "claude"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.5.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "codex"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.6.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "codex"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.7.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "codex"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.8.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "codex"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Session",
+        "uuid": "io.github.mega-gorilla.agentj.agent",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "One Claude Code / Codex session per key: its state by colour, its desktop top right. Press to jump to it; hold for its details and to hide it. Choose the tool in the key's settings.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "__PLUGINS__/io.github.mega-gorilla.agentj.sdPlugin/pi/agent.html",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.9.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agent.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "tool": "codex"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "Switch Profile",
+        "uuid": "com.amansprojects.starterpack.switchprofile",
+        "plugin": "com.amansprojects.starterpack.sdPlugin",
+        "tooltip": "Switch the selected profile",
+        "icon": "__OPENDECK__/plugins/com.amansprojects.starterpack.sdPlugin/icons/switchProfile.png",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": true,
+        "property_inspector": "__OPENDECK__/plugins/com.amansprojects.starterpack.sdPlugin/propertyInspector/switchProfile.html",
+        "controllers": [
+          "Keypad",
+          "Encoder"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "actionDefaultImage"
+          }
+        ]
+      },
+      "context": "Keypad.10.0",
+      "states": [
+        {
+          "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCIgZm9udC1mYW1pbHk9IidZdSBHb3RoaWMgVUknLCdNZWlyeW8nLCdTZWdvZSBVSScsc2Fucy1zZXJpZiI+PHJlY3Qgd2lkdGg9IjE0NCIgaGVpZ2h0PSIxNDQiIGZpbGw9IiMxRTI5M0IiLz48cmVjdCB4PSIzOCIgeT0iMzQiIHdpZHRoPSI2OCIgaGVpZ2h0PSI0NiIgcng9IjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0UyRThGMCIgc3Ryb2tlLXdpZHRoPSI2Ii8+PHJlY3QgeD0iNjIiIHk9Ijg2IiB3aWR0aD0iMjAiIGhlaWdodD0iNyIgZmlsbD0iI0UyRThGMCIvPjx0ZXh0IHg9IjcyIiB5PSIxMjAiIGZvbnQtc2l6ZT0iMjIiIGZpbGw9IiM5NEEzQjgiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGRvbWluYW50LWJhc2VsaW5lPSJjZW50cmFsIj7il4AgRGVza3RvcHM8L3RleHQ+PC9zdmc+Cg==",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {
+        "device": "__DEVICE__",
+        "profile": "Default"
+      },
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Refresh",
+        "uuid": "io.github.mega-gorilla.agentj.agentrefresh",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "Read sessions and windows again now: put Codex sessions on the desktop of the ChatGPT window showing them, and clear sessions that look closed.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/refresh.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/refresh.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.11.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/refresh.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {},
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Page Previous",
+        "uuid": "io.github.mega-gorilla.agentj.agentprev",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "The previous page of AI sessions. Shows the page it goes to; orange when a session there needs you.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.12.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {},
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Summary",
+        "uuid": "io.github.mega-gorilla.agentj.agents",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "How many sessions need you / have answered / are working. Press: jump to the next one waiting for you. Hold: choose which tools it jumps to.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agents.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agents.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.13.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/agents.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {},
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Page Next",
+        "uuid": "io.github.mega-gorilla.agentj.agentnext",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "The next page of AI sessions. Shows the page it goes to; orange when a session there needs you.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/next.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/next.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.14.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/next.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {},
+      "children": null
+    }
+  ],
+  "sliders": [],
+  "infobars": []
+}
