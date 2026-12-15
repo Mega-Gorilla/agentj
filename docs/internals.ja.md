@@ -9,30 +9,55 @@
 
 ```
 src/
-├─ main.rs          起動するだけ（2つの部分をつなぐ）
-├─ deck.rs          どのキーにも要るもの（画像の送信、並び順、描き直し）
+├─ main.rs          起動と引数だけ（2つの部分をつなぐ）
+├─ selftest.rs      --selftest（読み取りの確認と preview.html）
+├─ lib.rs, protocol.rs   フックの取り決め（ポート、パス、送る項目）。agentj.exe と agentj-hook.exe で共有
+├─ bin/agentj-hook.rs    フックから呼ばれ、イベントをプラグインへ送る小さな exe（protocol を使う）
+├─ deck.rs          どのキーにも要るもの（画像の送信、並び順、描き直し、アクションの定型 key_action!）
 ├─ render.rs        描画の共通部品
-├─ paths.rs         データの置き場所
-├─ demo.rs          デモモード（スクリーンショット用の架空の表示）
+├─ paths.rs         データとホームの置き場所、JSON の安全な読み書き（一時ファイルに書いてから置き換える）
+├─ clock.rs         現在時刻
+├─ demo.rs          デモモード（スクリーンショット用の架空の表示）と架空のデスクトップ名
+├─ win/             Windows API の薄い包み（エージェントのことを知らない）
+│  ├─ window.rs     ウィンドウの一覧、手前のウィンドウ、前面に出す
+│  ├─ input.rs      入力の送信（Win+Ctrl+←/→ での切り替えの予備）
+│  ├─ uia.rs        UI Automation（ウィンドウ内の文書名の読み取り）
+│  └─ time.rs       現地時刻の表示
 ├─ desktops/        デスクトップ用（エージェントのことを知らない）
 │  ├─ mod.rs        仮想デスクトップの読み取りと切り替え
 │  ├─ keys.rs       Desktop / Desktop Info / ◀ ▶ のキー
-│  ├─ render.rs     デスクトップのキーの見た目
-│  └─ sendkeys.rs   Win+Ctrl+←/→ での切り替え（予備）
-├─ agents/          エージェント用（デスクトップ側は desktops::get() だけを使う）
-│  ├─ mod.rs        セッションの状態（フックの受け取りと判定）
-│  ├─ keys.rs       AI Session / 集計 / 更新 / ページ送りのキー
-│  ├─ layout.rs     キーへの並べ方と、集計キーの移動先の決め方
-│  ├─ render.rs     AI のキーの見た目
-│  ├─ front.rs      手前のウィンドウの履歴
-│  ├─ hooks.rs      フックの導入（--install-hooks / --uninstall-hooks）
-│  ├─ prefs.rs      集計キーの設定
-│  └─ winutil.rs    ウィンドウの一覧
-└─ bin/agentj-hook.rs   フックから呼ばれ、イベントをプラグインへ送る小さな exe
+│  └─ render.rs     デスクトップのキーの見た目
+└─ agents/          エージェント用（デスクトップ側は desktops::get() だけを使う）
+   ├─ mod.rs        公開する入口と共有の状態（イベントの受け取り、定期の更新、Refresh）
+   ├─ model.rs      Tool、State、View、Detail
+   ├─ event.rs      フックのイベントと、それが示す状態
+   ├─ session.rs    1つのセッション（根拠、ツール呼び出しと承認の追跡）
+   ├─ tracker.rs    全セッションと規則（I/O なし。テストは tracker/tests.rs）
+   ├─ listener.rs   フックを受ける HTTP（解析は純粋な関数）
+   ├─ names.rs      セッション名と Codex の設定の読み取り
+   ├─ store.rs      agents.json の保存と読み込み（古い形式の移行）
+   ├─ windows.rs    エージェントのウィンドウ（どのアプリか、前面に出す窓、ChatGPT のスレッド）
+   ├─ front.rs      手前のウィンドウの履歴
+   ├─ layout.rs     キーへの並べ方、ページ、集計キーの移動先の決め方
+   ├─ render.rs     AI のキーの見た目
+   ├─ hooks.rs      フックの導入（--install-hooks / --uninstall-hooks）
+   ├─ prefs.rs      集計キーの設定（prefs.json）
+   └─ keys/         AI のキー
+      ├─ mod.rs     キーの状態と描画
+      ├─ actions.rs 各キーを押したときの動き
+      ├─ screen.rs  画面（通常、設定画面、詳細画面）と長押し。純粋な状態機械
+      ├─ face.rs    キー画像の組み立て（純粋な関数。描画と --selftest で共有）
+      ├─ detail.rs  詳細画面の中身
+      ├─ demo.rs    デモモードとプレビュー用の架空のセッション
+      └─ preview.rs --selftest のプレビュー
 ```
 
-2つを両方知っているのは `main.rs`（起動）と `deck.rs`（描き直し）だけ。2つのプラグインに分けたくなったときは、
-`desktops/` と `agents/` をそれぞれ持っていけばよい。
+2つを両方知っているのは `main.rs`（起動）、`selftest.rs`、`deck.rs`（描き直し）だけ。2つのプラグインに分けたくなったときは、
+`desktops/` と `agents/` をそれぞれ持っていけばよい（`win/` などの共通部分は両方へ）。
+
+規則はできるだけ I/O のない関数に置き、単体テストで守っている（`tracker`、`session`、`layout`、`keys/screen`、
+`keys/face`、`listener` の解析、`names`、`store` の移行、`hooks` の書き換え、`protocol`）。Windows を読む部分と
+キーへ送る部分は薄くして、そこから呼ぶ。
 
 キーの表示、アクションの名前と説明（`manifest.json`）、設定画面は、翻訳の手間を減らすためすべて英語にしている。
 日本語は README.ja.md とこの文書だけ。
@@ -242,8 +267,9 @@ AI Session キーは、キーの設定（`"tool": "claude"` / `"codex"`）で受
 ## 開発
 
 ```powershell
-cargo test --release                    # 並べ方・状態の決め方・フックの書き換えなどの単体テスト
+cargo fmt --check                       # 整形（rustfmt.toml）
 cargo clippy --locked --all-targets -- -D warnings
+cargo test --release                    # 並べ方・状態の決め方・画面の移り変わり・フックの書き換えなどの単体テスト
 .\target\release\agentj.exe --selftest  # 読み取りだけ確認。preview.html にキーの見た目を書き出す
 pwsh tools\package.ps1                  # ビルドして dist\ にプラグインフォルダーと配布用 zip を作る
 pwsh tools\outside.ps1 tools\deploy.ps1 # dist\ の中身を OpenDeck のプラグインフォルダーへ入れて、OpenDeck を起動し直す
@@ -251,7 +277,9 @@ pwsh tools\outside.ps1 tools\deploy.ps1 -ApplyLayout   # layout\ の全プロフ
 pwsh tools\make-layouts.ps1             # layout\*.json を作り直す
 ```
 
-`deploy.ps1` は、利用者が zip を入れたときと同じ形（実フォルダーへのコピー）で入れる。失敗時は終了コード 1 を返し、
+GitHub Actions（`.github/workflows/ci.yml`）が push と pull request のたびに、windows-latest で整形、clippy、テストを確かめる。
+
+`deploy.ps1` は、利用者が zip を入れたときと同じ形（実フォルダーへのコピー）で入れる。経過は `dist\deploy.log` に書く。失敗時は終了コード 1 を返し、
 OpenDeck は起動し直す。`-ApplyLayout` は15キー（3×5）の機種用で、OpenDeck が止まっている間にプロファイルを書く
 （OpenDeck はプロファイルをメモリに持っているので、動いている間に書いても上書きされる）。
 
@@ -260,7 +288,7 @@ OpenDeck は起動し直す。`-ApplyLayout` は15キー（3×5）の機種用�
 `%LOCALAPPDATA%\AgentJ\demo` というファイルがある間、キーは架空の表示になる（`src/demo.rs`）。
 
 - デスクトップのキー: デスクトップ名を位置に応じた架空の名前（web-app、api、docs…）に置き換える
-- AI のキー: 実際のセッションの代わりに `src/agents/keys.rs` の `SAMPLES` を、今あるデスクトップに割り当てて表示する
+- AI のキー: 実際のセッションの代わりに `src/agents/keys/demo.rs` の `SAMPLES` を、今あるデスクトップに割り当てて表示する
 
 デスクトップの切り替えやフックの受け取りはそのまま動くので、実名を出さずに本物の OpenDeck の画面を撮れる。
 ファイルの有無はキーを描くたびに確かめるので、プラグインを起動し直さなくても、次の描き直しで切り替わる。
