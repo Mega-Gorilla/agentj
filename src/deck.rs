@@ -112,10 +112,53 @@ macro_rules! key_action {
 pub(crate) use key_action;
 
 /// A Desktop Agents key was pressed: go to the session on desktop `desktop`
-/// that most needs the user. Here so that the desktop part, which knows
-/// nothing of sessions, need not call the agent part.
+/// that most needs the user. Here, like the list below, so that the desktop
+/// part, which knows nothing of sessions, need not call the agent part.
 pub fn go_to_agents_on(desktop: usize) {
 	crate::agents::keys::go_to_agents_on(desktop);
+}
+
+// The list a held Desktop Agents key opens over a device's Desktops keys
+// (`agents::keys::list`). A device has `size` keys for it: its Desktop keys,
+// then its Desktop Agents keys; `position` counts in that order.
+pub use crate::agents::keys::{LONG_PRESS, Release};
+
+pub fn desktop_agents_down(key: &str) -> u64 {
+	crate::agents::keys::desktop_agents_down(key)
+}
+
+pub fn desktop_agents_held(key: &str, press: u64) -> bool {
+	crate::agents::keys::desktop_agents_held(key, press)
+}
+
+pub fn desktop_agents_up(key: &str) -> Release {
+	crate::agents::keys::desktop_agents_up(key)
+}
+
+/// Open the list of desktop `desktop` on `device`; false when nobody is there.
+pub fn open_list(device: &str, desktop: usize) -> bool {
+	crate::agents::keys::open_list(device, desktop)
+}
+
+/// Whether a list is open on `device`: then its Desktops keys are the list's.
+pub fn list_open(device: &str) -> bool {
+	crate::agents::keys::list_open(device)
+}
+
+pub fn close_list(device: &str) {
+	crate::agents::keys::close_list(device);
+}
+
+pub fn press_list(device: &str, size: usize, position: usize) {
+	crate::agents::keys::press_list(device, size, position);
+}
+
+pub fn turn_list(device: &str, size: usize, next: bool) {
+	crate::agents::keys::turn_list(device, size, next);
+}
+
+pub fn touch_list(device: &str) {
+	crate::agents::keys::touch_list(device);
 }
 
 pub async fn redraw_all() {
@@ -135,6 +178,7 @@ pub async fn redraw(resend: bool) {
 	let snap = if demo { crate::demo::snapshot(&real) } else { real };
 	let shown = crate::agents::keys::shown(&snap, demo);
 	let occupants = crate::agents::keys::occupants(&shown, snap.count());
-	crate::desktops::keys::draw(&snap, &occupants).await;
+	let lists = crate::agents::keys::lists(&snap, &shown, &crate::desktops::keys::list_sizes().await);
+	crate::desktops::keys::draw(&snap, &occupants, &lists).await;
 	crate::agents::keys::draw(&snap, &shown).await;
 }

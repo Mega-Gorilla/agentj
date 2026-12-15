@@ -88,7 +88,7 @@ In OpenDeck, the actions are under the **AgentJ** category:
 | AI Refresh | Re-read everything now: put each Codex session on the desktop of the ChatGPT window showing it, and clear away sessions that look closed. See the note below. |
 | AI Page Previous / Next | Page through the sessions when there are more than keys. |
 | Desktop | One virtual desktop per key, numbered in reading order; with more desktops than keys and Desktop Page keys on the device, a page at a time (without them, the first desktops, as before). Shows the names of its sessions, left-aligned, up to three (with more, two and "+N"), each in its state's colour, and the key takes the colour of the first: one waiting for you (approval, input, error) first, then one still working, then an answer to read; plain when they are all idle. With nobody there, the desktop's own name. Press to switch to it. |
-| Desktop Agents | The sessions on the desktop of the Desktop key in the same place (the first goes with the first), one tile each, Claude Code above Codex: orange `!` approval, `?` input, red `×` error, green `✓` answered; dark with an edge for working, background and idle (green edge). With more than four of one tool, three tiles and "+N". Press to jump to the one that needs you most. |
+| Desktop Agents | The sessions on the desktop of the Desktop key in the same place (the first goes with the first), one tile each, Claude Code above Codex: orange `!` approval, `?` input, red `×` error, green `✓` answered; dark with an edge for working, background and idle (green edge). With more than four of one tool, three tiles and "+N". Press to jump to the one that needs you most; hold it for the list of all of them. |
 | Desktop Page Previous / Next | Turn the page of Desktop keys (Windows stays on its desktop); orange when a session on a page that way needs you. Switching desktops turns to the page that shows it. |
 | Desktop Info | Current desktop / number of desktops, and its name. Press to go back to the page of the current desktop. |
 | Previous Desktop / Next Desktop | Switch to the desktop on the left / right. |
@@ -113,6 +113,13 @@ did something. Two keys act on it: **Jump** goes to it, **Hide** takes it off th
 longer need; the session itself goes on, and it comes back as soon as it does something). The next-page key (bottom
 right) becomes **Close**, and Refresh, the previous-page key and the summary key go dark until the screen closes. It also closes after 20 seconds without a
 press.
+
+**Holding a Desktop Agents key** lists the sessions on that desktop over the Desktop and Desktop Agents keys, one
+key each and drawn like the AI session keys, the one that needs you most first (where a press of the key goes). Press
+one to jump to it. The keys keep their places while the list is open: a session that changes state stays put, a new
+one goes after the last, and one that ends leaves its key dark. With more than fit, ◀ ▶ turn the list's pages. Desktop
+Info shows the listed desktop and how many are on it, AI Refresh becomes **Close**, and the other keys do nothing
+until the list closes. It also closes after 20 seconds without a press, and when the desktop or all its sessions go.
 
 **How AI Refresh finds Codex sessions.** Every ChatGPT window is titled just "ChatGPT", so to see which thread each
 one shows, Refresh reads the windows through Windows UI Automation (the accessibility interface). After that, the

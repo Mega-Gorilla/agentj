@@ -90,15 +90,23 @@ pub fn key_sessions(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> {
 	here
 }
 
+/// The sessions on a desktop, the most pressing first, as indexes into
+/// `sessions`; within one state, the one that has waited longest first. The
+/// order of the list a held Desktop Agents key opens, so that its first is
+/// where a press goes (`most_pressing`).
+pub fn pressing_order(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> {
+	let mut here: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1 == desktop).collect();
+	here.sort_by_key(|&i| {
+		let s = &sessions[i].0;
+		(rank((s.state, s.stale)), s.since)
+	});
+	here
+}
+
 /// The session on a desktop to go to: the most pressing there, as an index
 /// into `sessions`; within one state, the one that has waited longest.
 pub fn most_pressing(sessions: &[(View, usize)], desktop: usize) -> Option<usize> {
-	sessions
-		.iter()
-		.enumerate()
-		.filter(|(_, (_, d))| *d == desktop)
-		.min_by_key(|(_, (s, _))| (rank((s.state, s.stale)), s.since))
-		.map(|(i, _)| i)
+	pressing_order(sessions, desktop).first().copied()
 }
 
 #[cfg(test)]
@@ -229,5 +237,21 @@ mod tests {
 		assert_eq!(most_pressing(&sessions, 1), Some(3));
 		assert_eq!(most_pressing(&sessions, 0), Some(2));
 		assert_eq!(most_pressing(&sessions, 2), None);
+	}
+
+	#[test]
+	fn the_list_of_a_desktop_starts_where_a_press_goes() {
+		let mut sessions = vec![
+			session(Tool::Claude, State::Working, false, 1),
+			session(Tool::Codex, State::Done, false, 1),
+			session(Tool::Claude, State::Permission, false, 0),
+			session(Tool::Codex, State::Input, false, 1),
+			session(Tool::Claude, State::Idle, false, 1),
+		];
+		sessions[0].0.since = 5;
+		let order = pressing_order(&sessions, 1);
+		assert_eq!(order, vec![3, 1, 0, 4]);
+		assert_eq!(order.first().copied(), most_pressing(&sessions, 1));
+		assert!(pressing_order(&sessions, 2).is_empty());
 	}
 }

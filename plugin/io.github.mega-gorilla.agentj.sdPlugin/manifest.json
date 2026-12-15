@@ -50,7 +50,7 @@
 		{
 			"UUID": "io.github.mega-gorilla.agentj.slotagents",
 			"Name": "Desktop Agents",
-			"Tooltip": "The Claude Code / Codex sessions on the desktop of the Desktop key in the same place (the first of these keys goes with the first Desktop key), one coloured tile each, Claude above Codex; with more than four of one tool, three and +N. Press to jump to the one that needs you most.",
+			"Tooltip": "The Claude Code / Codex sessions on the desktop of the Desktop key in the same place (the first of these keys goes with the first Desktop key), one coloured tile each, Claude above Codex; with more than four of one tool, three and +N. Press to jump to the one that needs you most; hold for the list of them all, to pick one.",
 			"Icon": "imgs/slotagents",
 			"States": [{ "Image": "imgs/slotagents", "ShowTitle": false }],
 			"Controllers": ["Keypad"],

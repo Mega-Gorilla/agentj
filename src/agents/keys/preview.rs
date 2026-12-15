@@ -70,6 +70,13 @@ const MORE_DESKTOPS: [&str; 4] = ["とても長い日本語のデスクトップ
 /// desktop with Idle alone, one with an error and 12 sessions of a tool, one
 /// working only, and one with nobody.
 pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
+	let (snap, sessions) = sample_sessions();
+	let occupants = super::occupants_of(&sessions, snap.count());
+	(snap, occupants)
+}
+
+/// The desktops and sessions of `desktops_sample`.
+fn sample_sessions() -> (Snapshot, Vec<(View, usize)>) {
 	let names: Vec<String> = crate::demo::DESKTOP_NAMES.iter().chain(&MORE_DESKTOPS).map(|n| (*n).to_owned()).collect();
 	let snap = Snapshot { ids: (0..names.len()).map(|i| format!("D{i}")).collect(), names, current: 2 };
 	let mut sessions: Vec<_> = demo::preview_sessions(&snap, 0)
@@ -87,9 +94,35 @@ pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
 	];
 	extra.extend((0..12).map(|_| more(Tool::Codex, State::Working, "build", first + 1)));
 	extra.push(more(Tool::Claude, State::Working, "notes", first + 2));
+	// each its own id, as real sessions have (the list keys by it)
+	for (i, (view, _)) in extra.iter_mut().enumerate() {
+		view.id = format!("more:{i}");
+	}
 	sessions.extend(extra);
-	let occupants = super::occupants_of(&sessions, snap.count());
-	(snap, occupants)
+	(snap, sessions)
+}
+
+/// A Desktop Agents key held on the desktop of `desktops_sample` with an
+/// error and 12 Codex sessions: its list over the Default layout, both pages.
+/// The bottom row: the switch to AI (not ours), the listed desktop, the
+/// list's ◀, Close (the AI Refresh key) and ▶.
+pub fn list_sample() -> Vec<(String, Vec<String>)> {
+	let (snap, sessions) = sample_sessions();
+	let desktop = crate::demo::DESKTOP_NAMES.len() + 1;
+	let now = std::time::Instant::now();
+	let mut lists = super::list::Lists::default();
+	lists.open("preview", desktop, &snap, &sessions, now);
+	let shown = lists.update(&snap, &sessions, now).remove("preview").expect("sessions on the sample desktop");
+	let scene = Scene { sessions: &sessions, snap: &snap, now: 0, prefs: Prefs::default(), swept: None };
+	let pages = shown.pages(10);
+	(0..pages)
+		.map(|page| {
+			let faces = face::list_faces(&scene, &shown, page, 10);
+			let mut keys = faces.keys;
+			keys.extend([crate::render::empty(), faces.info, faces.prev, crate::agents::render::close_button("Close"), faces.next]);
+			(format!("Default: Desktop Agents key held (list), page {}/{pages}", page + 1), keys)
+		})
+		.collect()
 }
 
 #[cfg(test)]
@@ -146,6 +179,23 @@ mod tests {
 		assert!(has(0, 11, ">3/10<"));
 		let ai = super::preview();
 		assert!(ai[0].1[12].contains("◀") && ai[0].1[14].contains("▶"), "the AI profile's ◀ ▶ are in the same places");
+	}
+
+	#[test]
+	fn the_list_preview_shows_the_sessions_of_one_desktop_over_two_pages() {
+		let pages = super::list_sample();
+		assert_eq!(pages.len(), 2, "13 sessions, 10 keys a page");
+		assert!(pages.iter().all(|(_, keys)| keys.len() == 15));
+		let has = |page: usize, key: usize, text: &str| pages[page].1[key].contains(text);
+		// the error first, where a press of the key goes; then the Codex ones
+		assert!(has(0, 0, ">build-fix<") && has(0, 1, ">build<"));
+		// three on page 2, the rest dark
+		assert!(has(1, 2, ">build<") && pages[1].1[3] == crate::render::empty());
+		// the listed desktop and its count; ◀ ▶ over the list's pages
+		assert!(has(0, 11, ">Desktop 8<") && has(0, 11, ">build<") && has(0, 11, ">13 agents<"));
+		assert!(has(0, 12, r##"fill="#0B1120""##) && has(0, 14, ">2/2<"));
+		assert!(has(1, 12, ">1/2<") && has(1, 14, r##"fill="#0B1120""##));
+		assert!(has(0, 13, ">Close<"));
 	}
 
 	#[test]

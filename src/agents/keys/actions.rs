@@ -128,9 +128,13 @@ impl Action for AgentAction {
 			let (view, _) = &sessions[i];
 			// checked under the same lock it is opened under: the summary key,
 			// held meanwhile, may have opened its settings screen
-			if !keys().screen.open_detail(&device, &view.id, Instant::now()) {
-				log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
-				return;
+			{
+				let mut keys = keys();
+				if !keys.screen.open_detail(&device, &view.id, Instant::now()) {
+					log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
+					return;
+				}
+				keys.lists.close(&device); // one screen at a time on a device
 			}
 			log::info!("{:?} {}: key held, detail screen", view.tool, view.label);
 			redraw_all().await;
@@ -206,6 +210,12 @@ key_action!(RefreshAction {
 	type Settings = serde_json::Value;
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		// on a device showing a held Desktop Agents key's list, it is Close
+		if super::list_open(&instance.device_id) {
+			super::close_list(&instance.device_id);
+			redraw_all().await;
+			return Ok(());
+		}
 		if in_detail_screen(instance) {
 			return Ok(()); // dark while the detail screen is open
 		}

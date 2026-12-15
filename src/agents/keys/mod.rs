@@ -13,9 +13,13 @@
 //!   go to the session that needs you most; press again to go to the next.
 //!   Hold it for its settings screen.
 //!
+//! It also draws the list a held Desktop Agents key opens over the Desktops
+//! profile's keys (`list`): the sessions on one desktop, a key each.
+//!
 //! The parts: `actions` (what the keys do), `face` (what they show),
 //! `screen` (the screens over the session keys, and holding a key), `detail`
-//! (the detail screen), `demo` and `preview`. This file holds their state.
+//! (the detail screen), `list`, `demo` and `preview`. This file holds their
+//! state.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -24,23 +28,26 @@ use std::time::{Duration, Instant};
 use openaction::{ActionUuid, Instance, InstanceId, visible_instances};
 
 use self::face::{Faces, Overlay, Scene};
+use self::list::Lists;
 use self::screen::{Presses, Screen};
 use super::layout::DevicePage;
 use super::{Tool, View, prefs};
 use crate::clock::now_ms;
 use crate::deck::{ordered, send};
-use crate::desktops::{self, Name, Occupants, Snapshot, Target};
+use crate::desktops::{self, ListFaces, Name, Occupants, Snapshot, Target};
 
 mod actions;
 mod demo;
 mod detail;
 mod face;
+mod list;
 mod occupancy;
 mod preview;
 mod screen;
 
 pub use self::actions::register;
-pub use self::preview::{desktops_sample, preview, refresh_sample};
+pub use self::preview::{desktops_sample, list_sample, preview, refresh_sample};
+pub use self::screen::{LONG_PRESS, Release};
 
 const AGENT: ActionUuid = "io.github.mega-gorilla.agentj.agent";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.agents";
@@ -73,6 +80,8 @@ struct Keys {
 	pages: HashMap<String, usize>,
 	screen: Screen,
 	presses: Presses,
+	/// The lists held Desktop Agents keys have opened, by device.
+	lists: Lists,
 	tour: Option<Tour>,
 	/// When the refresh key was last pressed and how many sessions it removed.
 	swept: Option<(Instant, usize)>,
@@ -185,6 +194,123 @@ pub fn go_to_agents_on(desktop: usize) {
 	}
 }
 
+/// A Desktop Agents key went down (`key`, its instance). Returns the press,
+/// for `desktop_agents_held`.
+pub fn desktop_agents_down(key: &str) -> u64 {
+	keys().presses.session_down(key)
+}
+
+/// `screen::LONG_PRESS` after a Desktop Agents key went down: whether it is
+/// still that press, now a hold.
+pub fn desktop_agents_held(key: &str, press: u64) -> bool {
+	keys().presses.session_held(key, press)
+}
+
+/// A Desktop Agents key went up: a press, the end of a hold, or neither.
+pub fn desktop_agents_up(key: &str) -> Release {
+	keys().presses.session_up(key)
+}
+
+/// A Desktop Agents key was held: open the list of the sessions on desktop
+/// `desktop` on `device`, closing a detail screen open there. Returns false,
+/// opening nothing, when nobody is on that desktop.
+pub fn open_list(device: &str, desktop: usize) -> bool {
+	let snap = desktops::get().snapshot();
+	let sessions = agent_view(&snap);
+	let mut keys = keys();
+	let now = Instant::now();
+	if !keys.lists.open(device, desktop, &snap, &sessions, now) {
+		return false;
+	}
+	if keys.screen.detail_on(device, now) {
+		keys.screen = Screen::Keys;
+	}
+	log::info!("desktop agents key held: list of desktop {} on {device}", desktop + 1);
+	true
+}
+
+/// Whether a list is open on `device`: then its Desktops keys are the list's.
+pub fn list_open(device: &str) -> bool {
+	keys().lists.is_open(device, Instant::now())
+}
+
+pub fn close_list(device: &str) {
+	keys().lists.close(device);
+}
+
+/// The key at `position` of the list on `device`, which has `size` keys for
+/// it, was pressed: go to that session and close the list. A key whose
+/// session has left does nothing but keep the list open. Returns false when
+/// no list is open there.
+pub fn press_list(device: &str, size: usize, position: usize) -> bool {
+	let snap = desktops::get().snapshot();
+	let sessions = agent_view(&snap);
+	let now = Instant::now();
+	let mut keys = keys();
+	let Some(shown) = keys.lists.update(&snap, &sessions, now).remove(device) else { return false };
+	let page = keys.lists.get(device, now).map_or(0, |l| l.page.min(shown.pages(size) - 1));
+	match shown.page(page, size).get(position).copied().flatten() {
+		Some(i) => {
+			keys.lists.close(device);
+			drop(keys);
+			let (view, desktop) = &sessions[i];
+			log::info!("list: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
+			jump_to(view, *desktop);
+		}
+		None => keys.lists.touch(device, now),
+	}
+	true
+}
+
+/// A page arrow on `device`, which has `size` keys for the list, was pressed
+/// while a list is open: turn the list's page. Returns false when no list is
+/// open there.
+pub fn turn_list(device: &str, size: usize, next: bool) -> bool {
+	let snap = desktops::get().snapshot();
+	let sessions = agent_view(&snap);
+	let now = Instant::now();
+	let mut keys = keys();
+	let Some(shown) = keys.lists.update(&snap, &sessions, now).remove(device) else { return false };
+	keys.lists.touch(device, now);
+	if let Some(list) = keys.lists.get(device, now) {
+		let pages = shown.pages(size);
+		let page = list.page.min(pages - 1);
+		list.page = if next { (page + 1).min(pages - 1) } else { page.saturating_sub(1) };
+	}
+	true
+}
+
+/// A press on the open list that does not pick a session (Desktop Info): it
+/// stays open for another `screen::IDLE`.
+pub fn touch_list(device: &str) {
+	keys().lists.touch(device, Instant::now());
+}
+
+/// What the open lists show, by device, for a redraw: `sizes` gives each
+/// device's keys for a list (`desktops::keys::list_sizes`). Lists whose
+/// desktop or sessions have all gone close here.
+pub fn lists(snap: &Snapshot, shown: &Shown, sizes: &HashMap<String, usize>) -> HashMap<String, ListFaces> {
+	let sessions = shown.0.as_slice();
+	let now = Instant::now();
+	let mut keys = keys();
+	let open = keys.lists.update(snap, sessions, now);
+	let scene = Scene { sessions, snap, now: now_ms(), prefs: prefs::get(), swept: None };
+	open.into_iter()
+		.map(|(device, list)| {
+			let size = sizes.get(&device).copied().unwrap_or(0);
+			let page = match keys.lists.get(&device, now) {
+				Some(l) => {
+					l.page = l.page.min(list.pages(size) - 1);
+					l.page
+				}
+				None => 0,
+			};
+			let faces = face::list_faces(&scene, &list, page, size);
+			(device, faces)
+		})
+		.collect()
+}
+
 /// One device's AI Session keys and the page they show.
 struct Device {
 	/// Its AI Session keys, in reading order.
@@ -222,7 +348,7 @@ async fn devices(sessions: &[(View, usize)]) -> HashMap<String, Device> {
 pub async fn draw(snap: &Snapshot, shown: &Shown) {
 	let sessions = shown.0.as_slice();
 	let devices = devices(sessions).await;
-	let (settings, detail, swept) = {
+	let (settings, detail, swept, listed) = {
 		let mut keys = keys();
 		let now = Instant::now();
 		let settings = keys.screen.settings_open(now);
@@ -235,7 +361,9 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 			}
 		});
 		let swept = keys.swept.filter(|(at, _)| at.elapsed() < SWEPT_SHOWN).map(|(_, removed)| removed);
-		(settings, detail, swept)
+		// devices showing a list: their refresh key (on the Desktops profile) closes it
+		let listed: HashSet<String> = keys.lists.devices(now);
+		(settings, detail, swept, listed)
 	};
 	let scene = Scene { sessions, snap, now: now_ms(), prefs: prefs::get(), swept };
 	let overlay = |device: &str| match &detail {
@@ -264,11 +392,13 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 			send(slot, svg.clone()).await;
 		}
 	}
+	let close = super::render::close_button("Close");
 	for (uuid, key) in &others {
 		let f = &faces[key.device_id.as_str()];
 		let svg = match *uuid {
 			AGENT_PREV => &f.prev,
 			AGENT_NEXT => &f.next,
+			AGENT_REFRESH if listed.contains(&key.device_id) => &close,
 			AGENT_REFRESH => &f.refresh,
 			_ => &f.summary,
 		};
