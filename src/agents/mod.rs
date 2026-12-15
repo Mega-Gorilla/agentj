@@ -78,6 +78,17 @@ pub fn subscribe() -> watch::Receiver<u64> {
 	CHANGED.subscribe()
 }
 
+/// Before the first session comes, the sessions saved last time, if they
+/// could not be read at the start and can be now. Returns whether they were.
+fn read_late(tracker: &mut Tracker) -> bool {
+	if !tracker.sessions.is_empty() {
+		return false;
+	}
+	let Some(saved) = store::read_late(now_ms()) else { return false };
+	tracker.sessions = saved;
+	true
+}
+
 fn changed() {
 	store::save(&tracker().sessions);
 	CHANGED.send_modify(|v| *v = v.wrapping_add(1));
@@ -117,7 +128,11 @@ fn on_event(tool: Tool, mut event: Event) {
 	} else {
 		Vec::new()
 	};
-	let any = tracker().apply(tool, event, &recent, auto_review());
+	let any = {
+		let mut tracker = tracker();
+		let read = read_late(&mut tracker);
+		tracker.apply(tool, event, &recent, auto_review()) || read
+	};
 	if any {
 		changed();
 	}
@@ -185,9 +200,13 @@ pub async fn maintain() {
 		}
 		any |= tracker.place_by_windows(&windows);
 	}
-	// a file that could not be read at the start may be set aside now, and
-	// the sessions saved at last
-	if store::set_aside() || any {
+	// a file that could not be read at the start may be read now, or, once a
+	// session has come, kept aside, and the sessions saved at last
+	let saved = {
+		let mut tracker = tracker();
+		read_late(&mut tracker) || (!tracker.sessions.is_empty() && store::keep_aside())
+	};
+	if saved || any {
 		changed();
 	}
 }
