@@ -2,7 +2,10 @@
 # deploy.ps1 replaces "__DEVICE__" with the device id, "__OPENDECK__" with
 # OpenDeck's install folder and "__PLUGINS__" with its plugins folder.
 #
-#   Default:  [1][2][3][4][5] / [6][7][8][9][10] / [◀][n/N][▶][ ][→AI]
+#   Default:  [Desktop x5] / [Desktop Agents x5] / [→AI][n/N][page ◀][refresh][page ▶]
+#             (the k-th Desktop Agents key shows the sessions on the k-th
+#             Desktop key's desktop; ◀ ▶ turn the page of desktops, in the
+#             same places as the AI profile's ◀ ▶; refresh is AI Refresh)
 #   AI:       [Claude x5] / [Codex x5] / [→Default][refresh][◀][summary][▶]
 #             (AI session keys carry settings.tool; the k-th key of each row is
 #             column k, one column per desktop with sessions; ◀ ▶ page through
@@ -72,10 +75,11 @@ function Save-Profile([string]$name, $keys) {
 }
 
 $default = @()
-for ($i = 0; $i -lt 10; $i++) { $default += , (New-OwnKey 'slot' $i) }
-$default += , (New-OwnKey 'prev' 10); $default += , (New-OwnKey 'info' 11); $default += , (New-OwnKey 'next' 12)
-$default += , $null
-$default += , (New-SwitchKey 14 'AI' 'to-ai')
+for ($i = 0; $i -lt 5; $i++) { $default += , (New-OwnKey 'slot' $i) }
+for ($i = 5; $i -lt 10; $i++) { $default += , (New-OwnKey 'slotagents' $i) }
+$default += , (New-SwitchKey 10 'AI' 'to-ai')
+$default += , (New-OwnKey 'info' 11)
+$default += , (New-OwnKey 'deskpageprev' 12); $default += , (New-OwnKey 'agentrefresh' 13); $default += , (New-OwnKey 'deskpagenext' 14)
 Save-Profile 'Default' $default
 
 $ai = @()

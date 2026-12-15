@@ -29,17 +29,18 @@ use super::layout::DevicePage;
 use super::{Tool, View, prefs};
 use crate::clock::now_ms;
 use crate::deck::{ordered, send};
-use crate::desktops::{self, Snapshot, Target};
+use crate::desktops::{self, Name, Occupants, Snapshot, Target};
 
 mod actions;
 mod demo;
 mod detail;
 mod face;
+mod occupancy;
 mod preview;
 mod screen;
 
 pub use self::actions::register;
-pub use self::preview::preview;
+pub use self::preview::{desktops_sample, preview, refresh_sample};
 
 const AGENT: ActionUuid = "io.github.mega-gorilla.agentj.agent";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.agents";
@@ -97,7 +98,13 @@ fn lane_of(settings: &serde_json::Value) -> Option<Tool> {
 /// its key could not take the user anywhere. It shows up once a prompt or a
 /// window tells where it is.
 fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
-	let sessions = if crate::demo::on() { demo::sessions(snap, now_ms()) } else { super::visible() };
+	agent_view_as(snap, crate::demo::on())
+}
+
+/// `agent_view`, the made-up sessions or the real ones as `demo` says: a
+/// redraw decides once for all its keys (`deck::redraw`).
+fn agent_view_as(snap: &Snapshot, demo: bool) -> Vec<(View, usize)> {
+	let sessions = if demo { demo::sessions(snap, now_ms()) } else { super::visible() };
 	let mut unplaced = Vec::new();
 	let mut list: Vec<_> = sessions
 		.into_iter()
@@ -119,6 +126,63 @@ fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
 		keys.unplaced = unplaced;
 	}
 	list
+}
+
+/// The sessions one redraw shows (`agent_view`), read once so that the AI
+/// keys and the desktop keys are drawn from the same list.
+pub struct Shown(Vec<(View, usize)>);
+
+/// `Shown` for a redraw: the made-up sessions when `demo` is.
+pub fn shown(snap: &Snapshot, demo: bool) -> Shown {
+	Shown(agent_view_as(snap, demo))
+}
+
+/// How the agents on each desktop show on its Desktop and Desktop Agents
+/// keys, by desktop index: `None` where no session is.
+pub fn occupants(shown: &Shown, desktops: usize) -> Vec<Option<Occupants>> {
+	occupants_of(&shown.0, desktops)
+}
+
+fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
+	occupancy::tally(sessions, desktops)
+		.into_iter()
+		.enumerate()
+		.map(|(desktop, t)| {
+			if t.is_empty() {
+				return None;
+			}
+			// the same name twice (one project in Claude and in Codex) once
+			let mut names: Vec<Name> = Vec::new();
+			for i in occupancy::key_sessions(sessions, desktop) {
+				let s = &sessions[i].0;
+				let label = s.label.trim();
+				if !label.is_empty() && !names.iter().any(|n| n.text == label) {
+					names.push(Name { text: label.to_owned(), colour: super::render::name_colour(s.state, s.stale) });
+				}
+			}
+			Some(Occupants {
+				rows: vec![super::render::tool_row(Tool::Claude, &t.claude), super::render::tool_row(Tool::Codex, &t.codex)],
+				attention: t.attention(),
+				background: t.key_state().map(|(state, stale)| super::render::desktop_colour(state, stale)),
+				names,
+			})
+		})
+		.collect()
+}
+
+/// A Desktop Agents key was pressed: go to the session on desktop `desktop`
+/// that most needs the user, and bring its window to the front. With nobody
+/// there, just go to the desktop.
+pub fn go_to_agents_on(desktop: usize) {
+	let sessions = agent_view(&desktops::get().snapshot());
+	match occupancy::most_pressing(&sessions, desktop) {
+		Some(i) => {
+			let (view, _) = &sessions[i];
+			log::info!("desktop agents key: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
+			jump_to(view, desktop);
+		}
+		None => desktops::get().switch(Target::Index(desktop)),
+	}
 }
 
 /// One device's AI Session keys and the page they show.
@@ -153,10 +217,11 @@ async fn devices(sessions: &[(View, usize)]) -> HashMap<String, Device> {
 		.collect()
 }
 
-/// Draw every visible AI key.
-pub async fn draw(snap: &Snapshot) {
-	let sessions = agent_view(snap);
-	let devices = devices(&sessions).await;
+/// Draw every visible AI key, from `snap` as the keys show it and the
+/// sessions of this redraw (`deck::redraw`).
+pub async fn draw(snap: &Snapshot, shown: &Shown) {
+	let sessions = shown.0.as_slice();
+	let devices = devices(sessions).await;
 	let (settings, detail, swept) = {
 		let mut keys = keys();
 		let now = Instant::now();
@@ -172,7 +237,7 @@ pub async fn draw(snap: &Snapshot) {
 		let swept = keys.swept.filter(|(at, _)| at.elapsed() < SWEPT_SHOWN).map(|(_, removed)| removed);
 		(settings, detail, swept)
 	};
-	let scene = Scene { sessions: &sessions, snap, now: now_ms(), prefs: prefs::get(), swept };
+	let scene = Scene { sessions, snap, now: now_ms(), prefs: prefs::get(), swept };
 	let overlay = |device: &str| match &detail {
 		_ if settings => Overlay::Settings,
 		Some((on, i)) if on == device => Overlay::Detail(*i),

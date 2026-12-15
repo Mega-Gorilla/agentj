@@ -94,6 +94,29 @@ mod tests {
 	}
 
 	#[test]
+	fn in_demo_mode_the_detail_screen_shows_no_real_desktop_name() {
+		let real = Snapshot {
+			names: (0..6).map(|i| format!("Real desktop {i}")).collect(),
+			ids: (0..6).map(|i| format!("D{i}")).collect(),
+			current: 0,
+		};
+		// what a redraw in demo mode draws from (`deck::redraw`)
+		let shown = crate::demo::snapshot(&real);
+		let now = 1_000_000_000;
+		let sessions = super::super::demo::sessions(&shown, now);
+		assert!(!sessions.is_empty());
+		for s in &sessions {
+			let desktop = shown.ids.iter().position(|id| Some(id) == s.desktop.as_ref()).unwrap();
+			for what in DETAIL_KEYS {
+				let key = face(what, s, desktop, &shown, now);
+				assert!(!key.contains("Real desktop"), "{what:?} of {} shows a real name", s.label);
+			}
+		}
+		let desktop = face(DetailKey::Desktop, &sessions[0], 1, &shown, now);
+		assert!(desktop.contains(crate::demo::DESKTOP_NAMES[1]));
+	}
+
+	#[test]
 	fn the_detail_screen_opens_with_name_and_state_and_has_its_actions_first_on_the_second_row() {
 		let at = |what| DETAIL_KEYS.iter().position(|k| *k == what);
 		assert_eq!(

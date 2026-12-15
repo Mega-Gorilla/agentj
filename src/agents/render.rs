@@ -1,7 +1,9 @@
 //! What the AI keys look like.
 
 use super::{State, Tool};
-use crate::render::{centered, fit, svg};
+use crate::desktops::{TILES_PER_ROW, Tile, ToolRow};
+pub use crate::render::page_arrow;
+use crate::render::{HERE, centered, fit, svg};
 
 fn elapsed(ms: u64) -> String {
 	let minutes = ms / 60_000;
@@ -50,6 +52,24 @@ fn look(state: State, stale: bool) -> (&'static str, &'static str, &'static str)
 	}
 }
 
+/// The colour of a session's name on a Desktop key, which sits on a dark
+/// panel: a bright one of its state's colour, so that it reads at a glance.
+pub fn name_colour(state: State, stale: bool) -> &'static str {
+	if stale {
+		return "#A1A1AA";
+	}
+	match state {
+		State::Permission => "#FB923C",
+		State::Input => "#FBBF24",
+		State::Error => "#F87171",
+		State::Done => "#4ADE80",
+		State::Working => "#F8FAFC",
+		State::Background => "#7DD3FC",
+		State::Reviewing => "#D4D4D8",
+		State::Idle => "#86EFAC",
+	}
+}
+
 /// The tool's name and its colour.
 fn tool_name(tool: Tool) -> (&'static str, &'static str) {
 	match tool {
@@ -58,27 +78,66 @@ fn tool_name(tool: Tool) -> (&'static str, &'static str) {
 	}
 }
 
+/// The tool's name and its colour on a key of the given state: white on the
+/// strong state colours, which the tool colours do not read well on.
+fn tool_on(tool: Tool, state: State, stale: bool) -> (&'static str, &'static str) {
+	let (name, colour) = tool_name(tool);
+	if !stale && !state.at_work() { (name, "#FFFFFF") } else { (name, colour) }
+}
+
+/// The colour of a Desktop key whose agents' state is this
+/// (`occupancy::Tally::key_state`): that state's colour on the AI keys.
+pub fn desktop_colour(state: State, stale: bool) -> &'static str {
+	look(state, stale).0
+}
+
+/// One session as a tile on a Desktop Agents key, in its state's colour on
+/// the AI keys. A dark state gets an edge in its label's colour, so it shows
+/// on the dark key. Idle is dark with a green edge: a green tile is an
+/// answer to read. The states that want the user carry a mark, which tells
+/// Approve and Input apart where the colours are close.
+pub fn tile(state: State, stale: bool) -> Tile {
+	let (background, _, label_colour) = look(state, stale);
+	let mark = match state {
+		_ if stale => None,
+		State::Permission => Some("!"),
+		State::Input => Some("?"),
+		State::Error => Some("×"),
+		State::Done => Some("✓"),
+		_ => None,
+	};
+	match (state, mark) {
+		(State::Idle, _) if !stale => Tile { fill: "#0F172A", edge: Some("#4ADE80"), mark: None },
+		(_, Some(mark)) => Tile { fill: background, edge: None, mark: Some((mark, "#FFFFFF")) },
+		_ => Tile { fill: background, edge: Some(label_colour), mark: None },
+	}
+}
+
+/// One tool's row on a Desktop Agents key, from its sessions there, the most
+/// pressing first: a tile each, or with more than fit, one tile fewer and
+/// "+N".
+pub fn tool_row(tool: Tool, sessions: &[(State, bool)]) -> ToolRow {
+	let (name, colour) = tool_name(tool);
+	let shown = if sessions.len() > TILES_PER_ROW { TILES_PER_ROW - 1 } else { sessions.len() };
+	ToolRow {
+		name,
+		colour,
+		tiles: sessions[..shown].iter().map(|&(state, stale)| tile(state, stale)).collect(),
+		more: sessions.len() - shown,
+	}
+}
+
 /// One AI session: tool, desktop number, name, state and how long it has been in it.
 pub fn agent(card: &AgentCard) -> String {
 	let (background, label, label_colour) = look(card.state, card.stale);
-	let (tool, mut tool_colour) = tool_name(card.tool);
-	if !card.stale && !matches!(card.state, State::Working | State::Background | State::Reviewing) {
-		// The tool colours do not read well on the strong state colours.
-		tool_colour = "#FFFFFF";
-	}
+	let (tool, tool_colour) = tool_on(card.tool, card.state, card.stale);
 	let desktop = format!(
 		r##"<rect x="100" y="12" width="32" height="26" rx="5" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="2"/><text x="116" y="25" font-size="18" font-weight="700" fill="#FFFFFF" fill-opacity="0.7" text-anchor="middle" dominant-baseline="central">{}</text>"##,
 		card.desktop + 1
 	);
 	let (name, name_size) = fit(card.name, 30.0, 15.0);
 	let (status, status_size) = fit(&format!("{label} {}", elapsed(card.elapsed_ms)), 22.0, 14.0);
-	// "You are here": a red frame, with a thin white line inside so that it
-	// also reads on the orange and red backgrounds.
-	let frame = if card.here {
-		r##"<rect x="3.5" y="3.5" width="137" height="137" rx="10" fill="none" stroke="#FF3B30" stroke-width="7"/><rect x="7.75" y="7.75" width="128.5" height="128.5" rx="7" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>"##
-	} else {
-		""
-	};
+	let frame = if card.here { HERE } else { "" };
 	let inner = format!(
 		r#"<text x="14" y="30" font-size="19" font-weight="700" fill="{tool_colour}">{tool}</text>{desktop}{}{}{frame}"#,
 		centered(74.0, name_size, "#FFFFFF", 700, &name),
@@ -205,22 +264,4 @@ pub fn hide_button() -> String {
 pub fn close_button(caption: &str) -> String {
 	let icon = r##"<path d="M48 32 L96 80 M96 32 L48 80" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"/>"##;
 	button(icon, caption, "#334155")
-}
-
-/// Previous / next page of AI sessions. `target` is (page, pages) it would go
-/// to, if anywhere; orange when a session over there needs the user.
-pub fn page_arrow(next: bool, target: Option<(usize, usize)>, attention: bool) -> String {
-	let glyph = if next { "▶" } else { "◀" };
-	match target {
-		Some((page, pages)) => {
-			let (background, sub) = if attention { ("#7C2D12", "#FDBA74") } else { ("#1E293B", "#94A3B8") };
-			let inner = format!(
-				"{}{}",
-				centered(58.0, 50.0, "#E2E8F0", 400, glyph),
-				centered(112.0, 24.0, sub, 700, &format!("{}/{}", page + 1, pages))
-			);
-			svg(background, &inner)
-		}
-		None => svg("#0B1120", &centered(58.0, 50.0, "#334155", 400, glyph)),
-	}
 }

@@ -111,6 +111,13 @@ macro_rules! key_action {
 }
 pub(crate) use key_action;
 
+/// A Desktop Agents key was pressed: go to the session on desktop `desktop`
+/// that most needs the user. Here so that the desktop part, which knows
+/// nothing of sessions, need not call the agent part.
+pub fn go_to_agents_on(desktop: usize) {
+	crate::agents::keys::go_to_agents_on(desktop);
+}
+
 pub async fn redraw_all() {
 	redraw(false).await;
 }
@@ -121,7 +128,13 @@ pub async fn redraw(resend: bool) {
 	if resend {
 		SENT.lock().await.clear();
 	}
-	let snap = crate::desktops::get().snapshot();
-	crate::desktops::keys::draw(&snap).await;
-	crate::agents::keys::draw(&snap).await;
+	// Demo mode is read once: every key of this redraw goes by the same
+	// answer, and in demo mode nothing is drawn from real names.
+	let demo = crate::demo::on();
+	let real = crate::desktops::get().snapshot();
+	let snap = if demo { crate::demo::snapshot(&real) } else { real };
+	let shown = crate::agents::keys::shown(&snap, demo);
+	let occupants = crate::agents::keys::occupants(&shown, snap.count());
+	crate::desktops::keys::draw(&snap, &occupants).await;
+	crate::agents::keys::draw(&snap, &shown).await;
 }

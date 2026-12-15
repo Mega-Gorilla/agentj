@@ -16,7 +16,11 @@ is over, but a background command or subagent it started is still running). Code
 - Press a session's key and Windows switches to the virtual desktop it runs on, with the session's window in front.
 - The summary key counts what needs you, and takes you to the session that has waited longest; press it again for the
   next one.
-- Keys for the virtual desktops themselves: one key per desktop with its name, previous / next, current / total.
+- Keys for the virtual desktops themselves: one key per desktop, with the names of its sessions (up to three) and
+  coloured by one of them (waiting for you first, then still working, then answered), or with the desktop's name when
+  nobody is there, and under each, its Claude Code and Codex sessions as coloured
+  tiles, one per session. You can keep this profile up, see every session at a glance,
+  and still go straight to the one that needs you. With more desktops than keys, page through them.
 
 "J" is for Jump.
 
@@ -25,9 +29,12 @@ is over, but a background command or subagent it started is still running). Code
 *The AI profile. Each column is a virtual desktop (its number top right); the red frame marks the desktop you are on.
 `web-app` on desktop 2 waits for your approval, so the summary key counts it under "Needs you".*
 
-![The Desktop profile: one key per virtual desktop with its name, and previous / current / next](docs/screenshot-desktops.png)
+![The Desktop profile: a row of desktop keys named after their sessions, under each the sessions on that desktop as coloured tiles, and a bottom row with the switch to AI, current / count, page previous, refresh and page next](docs/screenshot-desktops.png)
 
-*The Desktop profile: one key per virtual desktop, the current one in blue.*
+*The Desktop profile. The top row is the virtual desktops, with the names of their sessions, each in its state's colour,
+on a key in the colour of the first; the red frame marks the one you are on; under each, its sessions, Claude Code above Codex, one tile each in the colour of its state (`!` waits for your
+approval, `?` for your input, `✓` has answered). ▶ turns to the next page of desktops, and turns orange when a session
+there needs you.*
 
 (Both pictures are from OpenDeck's window, with made-up session and desktop names.)
 
@@ -80,8 +87,10 @@ In OpenDeck, the actions are under the **AgentJ** category:
 | AI Summary | How many sessions need you / have answered / are working. Press: go to the next session waiting for you, with its window in front. Hold: choose which tools it jumps to. |
 | AI Refresh | Re-read everything now: put each Codex session on the desktop of the ChatGPT window showing it, and clear away sessions that look closed. See the note below. |
 | AI Page Previous / Next | Page through the sessions when there are more than keys. |
-| Desktop | One virtual desktop per key, numbered in reading order. Press to switch to it. |
-| Desktop Info | Current desktop / number of desktops, and its name. |
+| Desktop | One virtual desktop per key, numbered in reading order; with more desktops than keys and Desktop Page keys on the device, a page at a time (without them, the first desktops, as before). Shows the names of its sessions, left-aligned, up to three (with more, two and "+N"), each in its state's colour, and the key takes the colour of the first: one waiting for you (approval, input, error) first, then one still working, then an answer to read; plain when they are all idle. With nobody there, the desktop's own name. Press to switch to it. |
+| Desktop Agents | The sessions on the desktop of the Desktop key in the same place (the first goes with the first), one tile each, Claude Code above Codex: orange `!` approval, `?` input, red `×` error, green `✓` answered; dark with an edge for working, background and idle (green edge). With more than four of one tool, three tiles and "+N". Press to jump to the one that needs you most. |
+| Desktop Page Previous / Next | Turn the page of Desktop keys (Windows stays on its desktop); orange when a session on a page that way needs you. Switching desktops turns to the page that shows it. |
+| Desktop Info | Current desktop / number of desktops, and its name. Press to go back to the page of the current desktop. |
 | Previous Desktop / Next Desktop | Switch to the desktop on the left / right. |
 
 Suggested layouts for a 15-key device, as two profiles. To move between them, use the **Switch Profile** action of
@@ -89,12 +98,14 @@ OpenDeck's bundled Starter Pack.
 
 ```
 AI profile                                  Desktop profile
-[Claude] [Claude] [Claude] [Claude] [Claude]    [1]  [2]   [3]  [4] [5]
-[Codex]  [Codex]  [Codex]  [Codex]  [Codex]     [6]  [7]   [8]  [9] [10]
-[→Desk]  [Refresh] [◀]     [Summary] [▶]        [◀]  [n/N] [▶]  [ ] [→AI]
+[Claude] [Claude] [Claude] [Claude] [Claude]    [Desk]   [Desk]   [Desk]   [Desk]   [Desk]
+[Codex]  [Codex]  [Codex]  [Codex]  [Codex]     [Agents] [Agents] [Agents] [Agents] [Agents]
+[→Desk]  [Refresh] [◀]     [Summary] [▶]        [→AI]    [n/N]    [◀]      [Refresh] [▶]
 ```
 
 Each column of the AI rows is one virtual desktop: a desktop's Claude Code session sits above its Codex session.
+In the Desktop profile too, each column is one desktop: its key, and its sessions under it. Its ◀ ▶ (pages of
+desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last

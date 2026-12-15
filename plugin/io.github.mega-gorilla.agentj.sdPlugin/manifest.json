@@ -14,7 +14,7 @@
 		{
 			"UUID": "io.github.mega-gorilla.agentj.slot",
 			"Name": "Desktop",
-			"Tooltip": "One virtual desktop per key, numbered in reading order. Shows its name; press to switch to it. Keys beyond the number of desktops go dark.",
+			"Tooltip": "One virtual desktop per key, numbered in reading order; with more desktops than keys, a page at a time. Shows the names of its sessions (up to three, each in its state's colour) on a key in the colour of the first, or the desktop's name when nobody is there; press to switch to it. Keys beyond the last desktop go dark.",
 			"Icon": "imgs/slot",
 			"States": [{ "Image": "imgs/slot", "ShowTitle": false }],
 			"Controllers": ["Keypad"],
@@ -23,7 +23,7 @@
 		{
 			"UUID": "io.github.mega-gorilla.agentj.info",
 			"Name": "Desktop Info",
-			"Tooltip": "The current desktop / the number of desktops, and its name. Press to read them again.",
+			"Tooltip": "The current desktop / the number of desktops, and its name. Press to read them again and to turn the Desktop keys back to the page of the current desktop.",
 			"Icon": "imgs/info",
 			"States": [{ "Image": "imgs/info", "ShowTitle": false }],
 			"Controllers": ["Keypad"],
@@ -46,6 +46,33 @@
 			"States": [{ "Image": "imgs/next", "ShowTitle": false }],
 			"Controllers": ["Keypad"],
 			"SupportedInMultiActions": true
+		},
+		{
+			"UUID": "io.github.mega-gorilla.agentj.slotagents",
+			"Name": "Desktop Agents",
+			"Tooltip": "The Claude Code / Codex sessions on the desktop of the Desktop key in the same place (the first of these keys goes with the first Desktop key), one coloured tile each, Claude above Codex; with more than four of one tool, three and +N. Press to jump to the one that needs you most.",
+			"Icon": "imgs/slotagents",
+			"States": [{ "Image": "imgs/slotagents", "ShowTitle": false }],
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false
+		},
+		{
+			"UUID": "io.github.mega-gorilla.agentj.deskpageprev",
+			"Name": "Desktop Page Previous",
+			"Tooltip": "The previous page of Desktop keys; Windows stays on its desktop. Dark when there is none; orange when a session there needs you.",
+			"Icon": "imgs/prev",
+			"States": [{ "Image": "imgs/prev", "ShowTitle": false }],
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false
+		},
+		{
+			"UUID": "io.github.mega-gorilla.agentj.deskpagenext",
+			"Name": "Desktop Page Next",
+			"Tooltip": "The next page of Desktop keys; Windows stays on its desktop. Dark when there is none; orange when a session there needs you.",
+			"Icon": "imgs/next",
+			"States": [{ "Image": "imgs/next", "ShowTitle": false }],
+			"Controllers": ["Keypad"],
+			"SupportedInMultiActions": false
 		},
 		{
 			"UUID": "io.github.mega-gorilla.agentj.agent",

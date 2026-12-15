@@ -5,8 +5,8 @@ use super::demo;
 use super::face::{self, Overlay, Scene};
 use crate::agents::layout::DevicePage;
 use crate::agents::prefs::Prefs;
-use crate::agents::{State, Tool};
-use crate::desktops::Snapshot;
+use crate::agents::{State, Tool, View};
+use crate::desktops::{Occupants, Snapshot};
 
 /// The suggested 3x5 layout (`layout/AI.json`) with the made-up sessions,
 /// and a stalled one on a sixth desktop to fill a second page; then the
@@ -54,8 +54,100 @@ pub fn preview() -> Vec<(String, Vec<String>)> {
 	out
 }
 
+/// The AI Refresh key as it usually looks, for the Desktop profile's preview,
+/// which has one too.
+pub fn refresh_sample() -> String {
+	crate::agents::render::refresh(None)
+}
+
+/// Made-up desktops for `desktops_sample`, beyond the demo ones: a long
+/// Japanese name, two more, and one never renamed with no agent on it.
+const MORE_DESKTOPS: [&str; 4] = ["とても長い日本語のデスクトップの名前", "build", "notes", ""];
+
+/// Made-up desktops and the agents on them, for the Desktop keys' preview
+/// (`desktops::keys::preview`), as if desktop 3 were showing; two pages of
+/// five: every state, states mixed on one desktop, a stalled session, a
+/// desktop with Idle alone, one with an error and 12 sessions of a tool, one
+/// working only, and one with nobody.
+pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
+	let names: Vec<String> = crate::demo::DESKTOP_NAMES.iter().chain(&MORE_DESKTOPS).map(|n| (*n).to_owned()).collect();
+	let snap = Snapshot { ids: (0..names.len()).map(|i| format!("D{i}")).collect(), names, current: 2 };
+	let mut sessions: Vec<_> = demo::preview_sessions(&snap, 0)
+		.into_iter()
+		.filter_map(|s| {
+			let desktop = snap.ids.iter().position(|d| Some(d) == s.desktop.as_ref())?;
+			Some((s, desktop))
+		})
+		.collect();
+	let more = |tool, state, label: &str, desktop| (View { tool, state, label: label.to_owned(), ..sessions[0].0.clone() }, desktop);
+	let first = crate::demo::DESKTOP_NAMES.len();
+	let mut extra = vec![
+		more(Tool::Codex, State::Idle, "とても長い日本語のセッションの名前", first),
+		more(Tool::Claude, State::Error, "build-fix", first + 1),
+	];
+	extra.extend((0..12).map(|_| more(Tool::Codex, State::Working, "build", first + 1)));
+	extra.push(more(Tool::Claude, State::Working, "notes", first + 2));
+	sessions.extend(extra);
+	let occupants = super::occupants_of(&sessions, snap.count());
+	(snap, occupants)
+}
+
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn the_desktop_preview_fills_the_layout_and_shows_each_kind_of_desktop() {
+		let (snap, occupants) = super::desktops_sample();
+		let pages: Vec<_> = (0..2).map(|page| crate::desktops::keys::preview(&snap, &occupants, page)).collect();
+		// [→AI][n/N][◀][refresh][▶]: ◀ ▶ where the AI profile has them
+		assert!(pages.iter().all(|keys| keys.len() == 15));
+		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
+		// the top row: names, no tiles; desktop 3 is framed
+		assert!(has(0, 1, ">web-app<") && !has(0, 1, ">Claude<") && has(0, 2, "#FF3B30"));
+		// named after its sessions, the one that colours it first: review
+		// over work, work over an answer; stalled; idle alone, cut to fit
+		let first = |page: usize, key: usize, a: &str, b: &str| {
+			let k = &pages[page][key];
+			matches!((k.find(&format!(">{a}<")), k.find(&format!(">{b}<"))), (Some(x), Some(y)) if x < y)
+		};
+		assert!(has(0, 0, ">inbox<") && first(0, 2, "api-tests", "api") && first(0, 3, "docs", "docs-review"));
+		assert!(has(1, 0, ">infra<") && has(1, 1, "…") && first(1, 2, "build-fix", "build") && has(1, 3, ">notes<"));
+		// each name in its state's colour: review, then work
+		let name = |page: usize, key: usize, colour: &str, text: &str| {
+			has(page, key, &format!(r##"fill="{colour}" dominant-baseline="central">{text}<"##))
+		};
+		assert!(name(0, 0, "#4ADE80", "inbox") && name(0, 2, "#D4D4D8", "api-tests") && name(0, 2, "#F8FAFC", "api"));
+		assert!(name(0, 1, "#FB923C", "web-app") && name(1, 0, "#A1A1AA", "infra"));
+		// the same name in Claude and in Codex once
+		assert_eq!(pages[0][1].matches(">web-app<").count(), 1);
+		assert_eq!(pages[0][4].matches(">mobile<").count(), 1);
+		// nobody there: the desktop's own name (here only its number)
+		assert!(has(1, 4, ">10<"));
+		// each in the colour of the session that colours it: an answer alone
+		// is green; an approval beats work; stalled, error, work; idle alone
+		// and nobody stay plain
+		let key = |colour: &str| format!(r##"<rect width="144" height="144" fill="{colour}"/>"##);
+		assert!(has(0, 0, &key("#15803D")) && has(0, 1, &key("#C2410C")));
+		assert!(has(1, 0, &key("#27272A")) && has(1, 2, &key("#991B1B")) && has(1, 3, &key("#000000")));
+		assert!(has(1, 1, &key("#1E293B")) && has(1, 4, &key("#1E293B")));
+		// under web-app, its approval with a mark
+		assert!(has(0, 6, ">!<"));
+		// on page 2: stalled on 6; Idle alone on 7, not green like an answer
+		assert!(has(1, 5, r##"fill="#27272A""##));
+		assert!(has(1, 6, r##"stroke="#4ADE80""##) && !has(1, 6, r##"fill="#15803D""##));
+		// 12 Codex sessions: three tiles and the rest counted; an error marked
+		assert!(has(1, 7, ">+9<") && has(1, 7, ">×<"));
+		// nobody on desktop 10: no row
+		assert!(!has(1, 9, ">Claude<") && !has(1, 9, ">Codex<"));
+		// the arrows: lit toward a page with a session that needs the user,
+		// dark where there is no page
+		let (lit, dark) = (r##"fill="#7C2D12""##, r##"fill="#0B1120""##);
+		assert!(has(0, 12, dark) && has(0, 14, lit));
+		assert!(has(1, 12, lit) && has(1, 14, dark));
+		assert!(has(0, 11, ">3/10<"));
+		let ai = super::preview();
+		assert!(ai[0].1[12].contains("◀") && ai[0].1[14].contains("▶"), "the AI profile's ◀ ▶ are in the same places");
+	}
+
 	#[test]
 	fn every_screen_fills_the_whole_layout() {
 		let screens = super::preview();

@@ -1,5 +1,6 @@
 //! The desktop part: Windows 11 virtual desktops, and the keys that show and
-//! switch them (`keys`). It knows nothing of AI agents; the agent part uses
+//! switch them (`keys`). It knows nothing of AI agents: the Desktop Agents
+//! keys draw what the agent part hands them (`Occupants`). The agent part uses
 //! only `get()` to see the desktops and switch between them.
 //!
 //! Every winvd (undocumented Windows COM) call runs on one dedicated thread.
@@ -9,7 +10,10 @@
 //! even if a notification is missed or explorer.exe restarts.
 
 pub mod keys;
+mod paging;
 mod render;
+
+pub use self::render::{Name, Occupants, TILES_PER_ROW, Tile, ToolRow};
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
