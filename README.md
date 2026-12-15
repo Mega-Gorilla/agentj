@@ -29,10 +29,10 @@ is over, but a background command or subagent it started is still running). Code
 *The AI profile. Each column is a virtual desktop (its number top right); the red frame marks the desktop you are on.
 `web-app` on desktop 2 waits for your approval, so the summary key counts it under "Needs you".*
 
-![The Desktop profile: a row of desktop keys, under each the sessions on that desktop as coloured tiles, and page previous / current / page next](docs/screenshot-desktops.png)
+![The Desktop profile: a row of desktop keys named after their sessions, under each the sessions on that desktop as coloured tiles, and a bottom row with the switch to AI, current / count, page previous, refresh and page next](docs/screenshot-desktops.png)
 
-*The Desktop profile. The top row is the virtual desktops, coloured by their sessions, the red frame the one you are
-on; under each, its sessions, Claude Code above Codex, one tile each in the colour of its state (`!` waits for your
+*The Desktop profile. The top row is the virtual desktops, with the names of their sessions and coloured by them, the
+red frame the one you are on; under each, its sessions, Claude Code above Codex, one tile each in the colour of its state (`!` waits for your
 approval, `?` for your input, `✓` has answered). ▶ turns to the next page of desktops, and turns orange when a session
 there needs you.*
 

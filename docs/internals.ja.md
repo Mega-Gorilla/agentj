@@ -336,7 +336,20 @@ Remove-Item "$env:LOCALAPPDATA\AgentJ\demo"   # 戻す
 ```
 
 README の `docs/screenshot-agents.png`（AI のプロファイル）と `docs/screenshot-desktops.png`（デスクトップの
-プロファイル）は、デモモードで OpenDeck のウィンドウを撮り、キーの部分を切り出したもの。GitHub のソーシャル
+プロファイル）は、デモモードの OpenDeck のウィンドウのキーの部分で、`tools\screenshot.ps1` で撮る。
+
+```powershell
+pwsh tools\outside.ps1 tools\screenshot.ps1                                   # Default → docs\screenshot-desktops.png
+pwsh tools\outside.ps1 tools\screenshot.ps1 -ProfileName AI -Image docs\screenshot-agents.png
+```
+
+OpenDeck の画面は Tauri の WebView2 なので、環境変数 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` で
+`--remote-debugging-port` を付けて起動し直し、DevTools Protocol でプロファイルを選び（ウィンドウの Profile の一覧を
+選ぶのと同じ）、キーの格子（`[role=rowgroup]`）だけを `Page.captureScreenshot` で撮る。クリックしないので、どの
+ウィンドウが前にあっても撮れる。デモモードは撮る間だけ入れ、終わったら、デモモード・表示していたプロファイルを元に
+戻し、ポートを開けずに（トレイだけで）起動し直す（失敗したときも）。ポートは 127.0.0.1 だけだが、開いている間は
+このコンピューターのどのプログラムからも OpenDeck を操作できる。経過は `dist\screenshot.log`。
+OpenDeck を止める処理は `deploy.ps1` と共通（`tools\opendeck.ps1`）。GitHub のソーシャル
 プレビュー `docs/social-preview.png` は `pwsh tools\make-social-preview.ps1` で作る（Edge か Chrome の
 ヘッドレスで SVG を PNG にする）。リポジトリの Settings > Social preview から手で登録する。
 

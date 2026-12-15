@@ -17,15 +17,11 @@ $packaged = Join-Path $root "dist\$pluginName"
 $config = Join-Path $env:APPDATA 'opendeck'
 $installed = Join-Path $config "plugins\$pluginName"
 $opendeckDir = Join-Path $env:LOCALAPPDATA 'OpenDeck'
-$opendeck = Join-Path $opendeckDir 'opendeck.exe'
+. (Join-Path $PSScriptRoot 'opendeck.ps1')
 $log = Join-Path $root 'dist\deploy.log'
 New-Item -ItemType Directory -Force (Split-Path -Parent $log) | Out-Null
 function Write-Log([string]$m) { Add-Content -LiteralPath $log -Value "$(Get-Date -Format 'HH:mm:ss') $m" -Encoding UTF8 }
 Set-Content -LiteralPath $log -Value "$(Get-Date -Format s) deploy (ApplyLayout=$ApplyLayout)" -Encoding UTF8
-
-function Get-OpenDeckWebView {
-	Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'opendeck' }
-}
 
 $stopped = $false
 $failed = $false
@@ -44,17 +40,7 @@ try {
 
 	# 1. stop OpenDeck and the plugin so files can be replaced
 	$stopped = $true
-	Get-Process -Name opendeck*, agentj -ErrorAction SilentlyContinue | Stop-Process -Force
-	$deadline = (Get-Date).AddSeconds(10)
-	while ((Get-Process -Name opendeck*, agentj -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
-	# OpenDeck draws the keys in a WebView2 window, whose helper processes
-	# outlive it for a moment. Starting OpenDeck again while they are still
-	# going has once left it with the buttons working and nothing drawn on
-	# the keys, so wait for them, and end any that stay.
-	$deadline = (Get-Date).AddSeconds(5)
-	while ((Get-OpenDeckWebView) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-	Get-OpenDeckWebView | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-	Start-Sleep -Milliseconds 500
+	Stop-OpenDeck
 	Write-Log 'stopped OpenDeck'
 
 	# 2. the plugin folder. A link left by an earlier way of deploying goes
