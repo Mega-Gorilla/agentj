@@ -51,6 +51,21 @@ pub struct Occupants {
 	pub names: Vec<Name>,
 }
 
+/// What a device's Desktops keys show while a held Desktop Agents key's list
+/// is open over them. The agents' side draws it (`agents::keys::lists`), so
+/// that this module knows nothing of sessions: only where each image goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListFaces {
+	/// The sessions, one per key: the device's Desktop keys, then its Desktop
+	/// Agents keys, each in reading order.
+	pub keys: Vec<String>,
+	/// On the Desktop Info key: the listed desktop and how many are on it.
+	pub info: String,
+	/// On the Desktop Page Previous / Next keys: the list's pages.
+	pub prev: String,
+	pub next: String,
+}
+
 /// A name on a Desktop key, in the colour of its agent's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Name {

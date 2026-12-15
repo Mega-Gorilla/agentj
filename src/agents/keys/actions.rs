@@ -5,6 +5,7 @@ use std::time::Instant;
 use openaction::*;
 
 use super::detail::{DetailKey, detail_key};
+use super::list::KeyUp;
 use super::screen::{LONG_PRESS, Release, Screen};
 use super::{
 	AGENT, AGENT_NEXT, AGENT_PREV, AGENT_REFRESH, AGENTS, SWEPT_SHOWN, TOUR_KEEP, Tour, agent_view, devices, jump_to, keys, lane_of,
@@ -128,9 +129,13 @@ impl Action for AgentAction {
 			let (view, _) = &sessions[i];
 			// checked under the same lock it is opened under: the summary key,
 			// held meanwhile, may have opened its settings screen
-			if !keys().screen.open_detail(&device, &view.id, Instant::now()) {
-				log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
-				return;
+			{
+				let mut keys = keys();
+				if !keys.screen.open_detail(&device, &view.id, Instant::now()) {
+					log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
+					return;
+				}
+				keys.lists.close(&device); // one screen at a time on a device
 			}
 			log::info!("{:?} {}: key held, detail screen", view.tool, view.label);
 			redraw_all().await;
@@ -205,7 +210,22 @@ key_action!(RefreshAction {
 	const UUID: ActionUuid = AGENT_REFRESH;
 	type Settings = serde_json::Value;
 
+	/// On a device showing a held Desktop Agents key's list, it is Close.
+	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		crate::deck::list_key_down(&instance.device_id, &instance.instance_id, None);
+		Ok(())
+	}
+
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		match super::list_key_up(&instance.device_id, &instance.instance_id) {
+			KeyUp::List(_) => {
+				super::close_list(&instance.device_id);
+				redraw_all().await;
+				return Ok(());
+			}
+			KeyUp::Nothing => return Ok(()),
+			KeyUp::Usual => {}
+		}
 		if in_detail_screen(instance) {
 			return Ok(()); // dark while the detail screen is open
 		}

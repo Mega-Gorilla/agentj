@@ -1,12 +1,12 @@
 //! What each AI key shows, from the sessions and the screen that is open.
 //! Pure, so the keys and the `--selftest` preview are drawn the same way.
 
-use super::detail;
+use super::{detail, list};
 use crate::agents::layout::{DevicePage, option_keys};
 use crate::agents::prefs::Prefs;
 use crate::agents::render::{self, AgentCard};
 use crate::agents::{State, Tool, View};
-use crate::desktops::Snapshot;
+use crate::desktops::{ListFaces, Snapshot};
 
 /// What is going on, the same for every device.
 pub struct Scene<'a> {
@@ -111,6 +111,28 @@ pub fn faces(scene: &Scene, lanes: &[Option<Tool>], page: Option<&DevicePage>, o
 fn session_face(scene: &Scene, i: usize) -> String {
 	let (s, desktop) = &scene.sessions[i];
 	render::agent(&card(s, *desktop, scene))
+}
+
+/// The faces of a held Desktop Agents key's list (`list`) on a device with
+/// `size` keys for it, showing `page`: each session as its AI Session key
+/// shows it, the desktop and its count, and the arrows of the list's pages.
+pub fn list_faces(scene: &Scene, list: &list::Shown, page: usize, size: usize) -> ListFaces {
+	let keys = list.page(page, size).into_iter().map(|pick| pick.map_or_else(crate::render::empty, |i| session_face(scene, i))).collect();
+	let count = list.picks.iter().flatten().count();
+	let title = format!("Desktop {}", list.desktop + 1);
+	let name = scene.snap.names.get(list.desktop).map(|n| n.trim()).filter(|n| !n.is_empty()).unwrap_or(&title);
+	let agents = if count == 1 { "1 agent".to_owned() } else { format!("{count} agents") };
+	let info = render::info(&title, name, Some(&agents));
+	let pages = list.pages(size);
+	let arrow = |next: bool| {
+		let to = if next { (page + 1 < pages).then_some(page + 1) } else { page.checked_sub(1) };
+		let attention = list.attention_toward(page, size, next, |i| {
+			let s = &scene.sessions[i].0;
+			!s.stale && s.state.needs_user()
+		});
+		crate::render::page_arrow(next, to.map(|to| (to, pages)), attention)
+	};
+	ListFaces { keys, info, prev: arrow(false), next: arrow(true) }
 }
 
 #[cfg(test)]

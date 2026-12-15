@@ -13,7 +13,7 @@ pub mod keys;
 mod paging;
 mod render;
 
-pub use self::render::{Name, Occupants, TILES_PER_ROW, Tile, ToolRow};
+pub use self::render::{ListFaces, Name, Occupants, TILES_PER_ROW, Tile, ToolRow};
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
