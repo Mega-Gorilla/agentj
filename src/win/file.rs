@@ -3,57 +3,56 @@
 use std::io;
 use std::path::Path;
 
-use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree, WIN32_ERROR};
-use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW};
-use windows::Win32::Security::{
-	ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-	SE_DACL_PROTECTED, UNPROTECTED_DACL_SECURITY_INFORMATION,
-};
+use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows::Win32::Security::{DACL_SECURITY_INFORMATION, GetFileSecurityW, PSECURITY_DESCRIPTOR, SetFileSecurityW};
 use windows::core::HSTRING;
 
-/// Give `to` the access rights `from` has: the same rules of its own, and
-/// taking those of its folder or not, as `from` does. Both are files in the
-/// same folder, so what they take from it is the same too.
+/// Give `to` the access rights `from` has, exactly: its list of rules as it
+/// is, those it took from its folder marked so, and whether it takes them.
+/// Nothing is worked out again from the folder, so `to` gets no rule that
+/// `from` does not have.
 pub fn copy_access(from: &Path, to: &Path) -> io::Result<()> {
-	let (from, to) = (HSTRING::from(from), HSTRING::from(to));
-	let mut dacl: *mut ACL = std::ptr::null_mut();
-	let mut descriptor = PSECURITY_DESCRIPTOR::default();
-	// SAFETY: the name is a valid wide string; on success the descriptor is
-	// allocated for us, `dacl` points into it, and it is freed by `Local`.
-	ok(unsafe {
-		GetNamedSecurityInfoW(&from, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(&mut dacl), None, &mut descriptor)
-	})?;
-	let descriptor = Local(descriptor);
+	let mut descriptor = access(from)?;
+	let to = HSTRING::from(to);
+	// SAFETY: a valid wide string, and a whole descriptor read by `access`.
+	unsafe { SetFileSecurityW(&to, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast())) }.ok()?;
+	Ok(())
+}
+
+/// Whether the file takes no rules from its folder.
+#[cfg(test)]
+pub fn takes_none_from_its_folder(path: &Path) -> io::Result<bool> {
+	use windows::Win32::Security::{GetSecurityDescriptorControl, SE_DACL_PROTECTED};
+	let mut descriptor = access(path)?;
 	let (mut control, mut revision) = (0u16, 0u32);
-	// SAFETY: a valid descriptor, from the call above.
-	unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) }?;
-	let inheritance =
-		if control & SE_DACL_PROTECTED.0 != 0 { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
-	// SAFETY: a valid wide string, and the list of rules in the descriptor,
-	// which lives until the end of this function.
-	ok(unsafe {
-		SetNamedSecurityInfoW(
-			&to,
-			SE_FILE_OBJECT,
-			DACL_SECURITY_INFORMATION | inheritance,
-			PSID::default(),
-			PSID::default(),
-			Some(dacl),
-			None,
-		)
-	})
+	// SAFETY: a whole descriptor read by `access`.
+	unsafe { GetSecurityDescriptorControl(PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast()), &mut control, &mut revision) }?;
+	Ok(control & SE_DACL_PROTECTED.0 != 0)
 }
 
-fn ok(error: WIN32_ERROR) -> io::Result<()> {
-	if error == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(error.0 as i32)) }
-}
-
-/// Memory Windows allocated for us, freed when dropped.
-struct Local(PSECURITY_DESCRIPTOR);
-
-impl Drop for Local {
-	fn drop(&mut self) {
-		// SAFETY: allocated by GetNamedSecurityInfoW, freed once.
-		unsafe { LocalFree(HLOCAL(self.0.0)) };
+/// The file's list of rules (its DACL), in a self-contained descriptor.
+fn access(path: &Path) -> io::Result<Vec<u8>> {
+	let path = HSTRING::from(path);
+	let mut descriptor = vec![0u8; 1024];
+	loop {
+		let mut needed = 0u32;
+		// SAFETY: a valid wide string, and a buffer of the length given.
+		let read = unsafe {
+			GetFileSecurityW(
+				&path,
+				DACL_SECURITY_INFORMATION.0,
+				PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast()),
+				descriptor.len() as u32,
+				&mut needed,
+			)
+		}
+		.ok();
+		match read {
+			Ok(()) => return Ok(descriptor),
+			Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() && needed as usize > descriptor.len() => {
+				descriptor.resize(needed as usize, 0)
+			}
+			Err(e) => return Err(e.into()),
+		}
 	}
 }

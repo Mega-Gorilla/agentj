@@ -211,28 +211,48 @@ mod tests {
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
+	/// Save `file` again: its access rights must be just as they were.
+	fn saved_with_the_same_rights(file: &Path, value: i32) {
+		let before = (icacls(file, &[]), crate::win::file::takes_none_from_its_folder(file).unwrap());
+		write_json(file, &vec![value]).unwrap();
+		assert_eq!((icacls(file, &[]), crate::win::file::takes_none_from_its_folder(file).unwrap()), before);
+		assert_eq!(read(file), Some(vec![value]));
+	}
+
 	#[test]
 	fn a_file_keeps_its_own_access_rights() {
 		let dir = test_folder("rights");
 		let file = dir.join("x.json");
 		// as made: only what it takes from the folder
 		std::fs::write(&file, "[1]").unwrap();
-		let before = icacls(&file, &[]);
-		write_json(&file, &vec![2]).unwrap();
-		assert_eq!(icacls(&file, &[]), before);
+		saved_with_the_same_rights(&file, 2);
 		// a rule of its own on top of those (Users may read)
 		icacls(&file, &["/grant", "*S-1-5-32-545:(R)"]);
-		let before = icacls(&file, &[]);
-		write_json(&file, &vec![3]).unwrap();
-		assert_eq!(icacls(&file, &[]), before);
+		saved_with_the_same_rights(&file, 3);
 		// only rules of its own, none taken from the folder (marked (I))
 		icacls(&file, &["/inheritance:d"]);
-		let before = icacls(&file, &[]);
-		assert!(!before.contains("(I)"), "{before}");
-		write_json(&file, &vec![4]).unwrap();
-		assert_eq!(icacls(&file, &[]), before);
-		assert_eq!(read(&file), Some(vec![4]));
+		assert!(!icacls(&file, &[]).contains("(I)"));
+		assert!(crate::win::file::takes_none_from_its_folder(&file).unwrap());
+		saved_with_the_same_rights(&file, 4);
 		assert_eq!(names(&dir), ["x.json"]);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_file_moved_in_gets_no_rules_of_its_folder() {
+		// made in a folder that passes nothing on, then moved: it takes rules
+		// from its new folder, but has none of them yet
+		let dir = test_folder("moved");
+		let other = dir.join("other");
+		std::fs::create_dir(&other).unwrap();
+		let me = std::env::var("USERNAME").unwrap();
+		icacls(&other, &["/inheritance:r", "/grant:r", &format!("{me}:(F)"), "*S-1-5-18:(F)"]);
+		std::fs::write(other.join("x.json"), "[1]").unwrap();
+		let file = dir.join("x.json");
+		std::fs::rename(other.join("x.json"), &file).unwrap();
+		assert!(!crate::win::file::takes_none_from_its_folder(&file).unwrap());
+		assert!(!icacls(&file, &[]).contains("(I)"));
+		saved_with_the_same_rights(&file, 2);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
