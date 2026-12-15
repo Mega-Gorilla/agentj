@@ -24,7 +24,8 @@
 //!
 //! This file holds the shared state and what the rest of the plugin calls.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::watch;
@@ -47,6 +48,7 @@ pub mod windows;
 use self::event::{Event, Hook};
 pub use self::listener::serve;
 pub use self::model::{Detail, State, Tool, View};
+use self::session::Session;
 use self::tracker::Tracker;
 use crate::clock::now_ms;
 
@@ -81,16 +83,35 @@ pub fn subscribe() -> watch::Receiver<u64> {
 /// Before the first session comes, the sessions saved last time, if they
 /// could not be read at the start and can be now. Returns whether they were.
 fn read_late(tracker: &mut Tracker) -> bool {
-	let Some(saved) = store::read_late(now_ms(), !tracker.sessions.is_empty()) else { return false };
+	read_late_from(tracker, |has_sessions| store::read_late(now_ms(), has_sessions))
+}
+
+/// `read_late`, with the sessions saved last time from `read` (given whether
+/// the tracker has sessions).
+fn read_late_from(tracker: &mut Tracker, read: impl FnOnce(bool) -> Option<HashMap<String, Session>>) -> bool {
+	let Some(saved) = read(!tracker.sessions.is_empty()) else { return false };
 	tracker.sessions = saved;
-	READ_LATE.fetch_add(1, Ordering::Relaxed);
 	true
 }
 
-/// How often `read_late` has read the sessions: the refresh key does not
-/// judge sessions read while it was waiting for windows, which it has not
-/// read names and places for.
-static READ_LATE: AtomicU64 = AtomicU64::new(0);
+/// The start of the refresh key, under the tracker's lock: the sessions saved
+/// last time are read if they can be (`read_late_from`), and then whether the
+/// key judges which sessions look closed this time. It does not when there is
+/// no session: then the saved ones may still be read while it waits for
+/// windows, and would be judged with names and places not read yet. When
+/// there is one, they never are (see `store::read_late`).
+fn refresh_starts(tracker: &mut Tracker, read: impl FnOnce(bool) -> Option<HashMap<String, Session>>) -> RefreshStart {
+	let read = read_late_from(tracker, read);
+	RefreshStart { read, judges: !tracker.sessions.is_empty() }
+}
+
+#[derive(Debug, PartialEq)]
+struct RefreshStart {
+	/// The sessions saved last time were read.
+	read: bool,
+	/// The sessions that look closed are judged this time.
+	judges: bool,
+}
 
 fn changed() {
 	store::save(&tracker().sessions);
@@ -146,14 +167,20 @@ fn on_event(tool: Tool, mut event: Event) {
 /// look closed (see `Tracker::sweep`). Returns how many went.
 pub async fn sweep() -> usize {
 	// sessions read only now get their names and places read first, too
-	let read = {
+	let start = {
 		let mut tracker = tracker();
-		let read = read_late(&mut tracker);
+		let start = refresh_starts(&mut tracker, |has_sessions| store::read_late(now_ms(), has_sessions));
 		tracker.names_due_now();
-		read
+		start
 	};
 	maintain().await;
-	let reads = READ_LATE.load(Ordering::Relaxed);
+	if !start.judges {
+		log::info!("refresh: no session yet, none judged this time");
+		if start.read {
+			changed();
+		}
+		return 0;
+	}
 	let windows =
 		tokio::task::spawn_blocking(|| (windows::app_windows(Tool::Claude), windows::app_windows(Tool::Codex), windows::chatgpt_threads()))
 			.await;
@@ -165,17 +192,13 @@ pub async fn sweep() -> usize {
 	let threads_known = codex.is_empty() || !threads.is_empty();
 	let (placed, gone) = {
 		let mut tracker = tracker();
-		if READ_LATE.load(Ordering::Relaxed) != reads {
-			log::info!("refresh: the saved sessions were read meanwhile; not judged this time");
-			return 0;
-		}
 		let placed = tracker.place_by_names(Tool::Codex, &threads);
 		(placed, tracker.sweep(now_ms(), auto_review(), &claude, &codex, threads_known.then_some(threads.as_slice())))
 	};
 	for label in &gone {
 		log::info!("{label}: looks closed, removed");
 	}
-	if read || placed || !gone.is_empty() {
+	if start.read || placed || !gone.is_empty() {
 		changed();
 	}
 	gone.len()
@@ -222,5 +245,49 @@ pub async fn maintain() {
 	} else {
 		// a save that did not happen (the file held, say) is done again
 		store::save_if_due(&tracker().sessions);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn saved() -> HashMap<String, Session> {
+		let s = Session::new(Tool::Codex, "saved", 1);
+		HashMap::from([(tracker::key(Tool::Codex, "saved"), s)])
+	}
+
+	#[test]
+	fn the_refresh_key_does_not_judge_sessions_read_while_it_waits() {
+		// nothing read at the start, and no session: not judged this time
+		let mut t = Tracker::default();
+		let start = refresh_starts(&mut t, |has_sessions| {
+			assert!(!has_sessions);
+			None
+		});
+		assert_eq!(start, RefreshStart { read: false, judges: false });
+		// read by an event while the key waits for windows: still not judged
+		assert!(read_late_from(&mut t, |_| Some(saved())));
+		assert!(!start.judges);
+	}
+
+	#[test]
+	fn the_refresh_key_judges_sessions_read_at_its_start() {
+		let mut t = Tracker::default();
+		let start = refresh_starts(&mut t, |_| Some(saved()));
+		assert_eq!(start, RefreshStart { read: true, judges: true });
+		assert_eq!(t.sessions.len(), 1);
+	}
+
+	#[test]
+	fn the_refresh_key_judges_when_there_are_sessions_and_nothing_is_read_after() {
+		let mut t = Tracker { sessions: saved() };
+		// with sessions, the store is told so and reads nothing (it never
+		// reads again after that: see store's tests)
+		let start = refresh_starts(&mut t, |has_sessions| {
+			assert!(has_sessions);
+			None
+		});
+		assert_eq!(start, RefreshStart { read: false, judges: true });
 	}
 }
