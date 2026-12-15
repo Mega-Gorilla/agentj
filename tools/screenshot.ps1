@@ -1,7 +1,9 @@
 # Takes the README's picture of OpenDeck's keys: the key grid of one profile,
 # in demo mode (made-up sessions and desktop names, src\demo.rs), through the
 # WebView2 DevTools Protocol. Nothing is clicked, so it works whatever window
-# is in front.
+# is in front. Deploy the plugin first (tools\deploy.ps1): the picture is
+# saved only once every AgentJ key on the profile shows an image the plugin
+# drew in demo mode (src\render.rs, DEMO_MARK).
 # Must run outside the Claude app sandbox (use tools\outside.ps1 from Claude).
 #
 #   tools\screenshot.ps1 [-ProfileName Default] [-Image docs\screenshot-desktops.png] [-Width 670]
@@ -10,14 +12,15 @@
 # the DevTools port open on 127.0.0.1 (while it is open, any program on this
 # computer can drive OpenDeck), then as usual (tray only), with demo mode and
 # the profile shown as they were, also after a failure.
-# Exits 1 when a step fails (details in dist\screenshot.log).
+# Exits 1 when a step fails, putting things back included (details in
+# dist\screenshot.log); the picture is then left as it was.
 param(
 	[string]$ProfileName = 'Default',
 	[string]$Image = 'docs\screenshot-desktops.png',
 	[int]$Width = 670,
 	[int]$Port = 9333,
-	# seconds for the plugin to draw the keys after the profile is shown
-	[int]$Settle = 8
+	# seconds to wait for the window, and then for the demo keys
+	[int]$Wait = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,18 +32,31 @@ function Write-Log([string]$m) { Add-Content -LiteralPath $log -Value "$(Get-Dat
 Set-Content -LiteralPath $log -Value "$(Get-Date -Format s) screenshot ($ProfileName -> $Image)" -Encoding UTF8
 if (-not [IO.Path]::IsPathRooted($Image)) { $Image = Join-Path $root $Image }
 $demo = Join-Path $env:LOCALAPPDATA 'AgentJ\demo'
-$hadDemo = Test-Path -LiteralPath $demo
+$debugVariable = 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'
 
 # --- a minimal DevTools Protocol client: one page, one call at a time -------
+# Every network step has its own time limit, so that a WebView2 that stops
+# answering cannot keep the script, and the port, from getting to `finally`.
 $script:ws = $null
 $script:id = 0
+function Wait-Task($task, [int]$seconds, [string]$what) {
+	if (-not $task.Wait([TimeSpan]::FromSeconds($seconds))) { throw "$what took over $seconds s" }
+	$task
+}
+function New-Limit([int]$seconds) { (New-Object Threading.CancellationTokenSource ([TimeSpan]::FromSeconds($seconds))).Token }
+function Test-DebugPort {
+	try { $null = Invoke-RestMethod "http://127.0.0.1:$Port/json/version" -TimeoutSec 2; $true } catch { $false }
+}
 function Connect-Cdp {
-	$deadline = (Get-Date).AddSeconds(30)
+	$deadline = (Get-Date).AddSeconds($Wait)
 	while ($true) {
 		$page = $null
 		try {
-			$page = Invoke-RestMethod "http://127.0.0.1:$Port/json/list" |
-				Where-Object { $_.type -eq 'page' -and $_.url -like 'http://tauri.localhost/*' } | Select-Object -First 1
+			# foreach, not the pipeline: Windows PowerShell passes the list on
+			# as one array
+			foreach ($target in (Invoke-RestMethod "http://127.0.0.1:$Port/json/list" -TimeoutSec 3)) {
+				if ($target.type -eq 'page' -and $target.url -like 'http://tauri.localhost/*') { $page = $target; break }
+			}
 		}
 		catch {}
 		if ($page) { break }
@@ -48,18 +64,20 @@ function Connect-Cdp {
 		Start-Sleep -Milliseconds 500
 	}
 	$script:ws = New-Object System.Net.WebSockets.ClientWebSocket
-	$script:ws.ConnectAsync([uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+	$null = Wait-Task $script:ws.ConnectAsync([uri]$page.webSocketDebuggerUrl, (New-Limit 10)) 10 'connecting to DevTools'
 }
-function Invoke-Cdp([string]$Method, [hashtable]$Params = @{}) {
+function Invoke-Cdp([string]$Method, [hashtable]$Params = @{}, [int]$Seconds = 20) {
 	$script:id++
 	$json = @{ id = $script:id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
 	$bytes = [Text.Encoding]::UTF8.GetBytes($json)
-	$script:ws.SendAsync([ArraySegment[byte]]::new($bytes), 'Text', $true, [Threading.CancellationToken]::None).Wait()
+	$limit = New-Limit $Seconds
+	$null = Wait-Task $script:ws.SendAsync([ArraySegment[byte]]::new($bytes), 'Text', $true, $limit) $Seconds $Method
 	$buffer = New-Object byte[] 65536
 	while ($true) {
 		$ms = New-Object IO.MemoryStream
 		do {
-			$r = $script:ws.ReceiveAsync([ArraySegment[byte]]::new($buffer), [Threading.CancellationToken]::None).Result
+			$r = (Wait-Task $script:ws.ReceiveAsync([ArraySegment[byte]]::new($buffer), $limit) $Seconds $Method).Result
+			if ($r.MessageType -eq 'Close') { throw "DevTools closed the connection during $Method" }
 			$ms.Write($buffer, 0, $r.Count)
 		} until ($r.EndOfMessage)
 		$o = [Text.Encoding]::UTF8.GetString($ms.ToArray()) | ConvertFrom-Json
@@ -90,15 +108,58 @@ function Select-Profile([string]$name) {
 	if ($null -eq $r) { throw "OpenDeck has no profile named $name" }
 	$r
 }
+# The AgentJ keys on the devices showing $ProfileName, as OpenDeck holds
+# them: how many there are, and how many show an image drawn in demo mode.
+# The window draws on a canvas, so the images are read from OpenDeck itself.
+function Get-DemoKeys {
+	$want = ConvertTo-Json $ProfileName
+	Invoke-Js @"
+(async () => {
+	const invoke = window.__TAURI_INTERNALS__.invoke;
+	const text = (url) => {
+		if (!url) return '';
+		if (url.startsWith('data:image/svg+xml;base64,')) return atob(url.slice(url.indexOf(',') + 1));
+		if (url.startsWith('data:image/svg+xml,')) return decodeURIComponent(url.slice(url.indexOf(',') + 1));
+		return '';
+	};
+	let shown = 0, keys = 0, demo = 0;
+	for (const device of Object.keys(await invoke('get_devices'))) {
+		const profile = await invoke('get_selected_profile', { device });
+		if (!profile || profile.id !== $want) continue;
+		shown++;
+		for (const key of profile.keys) {
+			if (!key || !key.action.uuid.startsWith('io.github.mega-gorilla.agentj.')) continue;
+			keys++;
+			const state = key.states[key.current_state] || key.states[0];
+			if (text(state && state.image).includes('<!--agentj:demo-->')) demo++;
+		}
+	}
+	return [shown, keys, demo];
+})()
+"@
+}
+function Test-AllDemo($counts) { $counts[0] -gt 0 -and $counts[1] -gt 0 -and $counts[2] -eq $counts[1] }
 
 $failed = $false
 $before = $null
+$createdDemo = $false
+$debugBefore = [Environment]::GetEnvironmentVariable($debugVariable, 'Process')
 try {
 	Stop-OpenDeck
-	New-Item -ItemType File -Force $demo | Out-Null
-	$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
-	Start-Process -FilePath $opendeck
-	Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+	# an existing demo file is left as it is, and in place afterwards
+	if (-not (Test-Path -LiteralPath $demo)) {
+		New-Item -ItemType File $demo | Out-Null
+		$createdDemo = $true
+	}
+	# The port goes only to the OpenDeck started here: the variable is put
+	# back before anything else can start.
+	try {
+		[Environment]::SetEnvironmentVariable($debugVariable, "--remote-debugging-port=$Port", 'Process')
+		Start-Process -FilePath $opendeck
+	}
+	finally {
+		[Environment]::SetEnvironmentVariable($debugVariable, $debugBefore, 'Process')
+	}
 	Write-Log "started OpenDeck with demo mode and the DevTools port $Port"
 
 	Connect-Cdp
@@ -106,20 +167,33 @@ try {
 	# profile it shows
 	$want = ConvertTo-Json $ProfileName
 	$ready = "!!document.querySelector('[role=rowgroup]') && [...document.querySelectorAll('select')].some(s => s.value && [...s.options].some(o => o.value === $want))"
-	$deadline = (Get-Date).AddSeconds(30)
+	$deadline = (Get-Date).AddSeconds($Wait)
 	while (-not (Invoke-Js $ready)) {
 		if ((Get-Date) -gt $deadline) { throw 'no key grid in the window' }
 		Start-Sleep -Milliseconds 500
 	}
 	$before = Select-Profile $ProfileName
 	Write-Log "showing $ProfileName (was $before)"
-	Start-Sleep -Seconds $Settle
+
+	# Save nothing until every AgentJ key shows a demo image: before that the
+	# window may still show real names from before.
+	$deadline = (Get-Date).AddSeconds($Wait)
+	while (-not (Test-AllDemo ($counts = Get-DemoKeys))) {
+		if ((Get-Date) -gt $deadline) { throw "the keys did not all turn to demo images (devices, AgentJ keys, demo images: $($counts -join ', '))" }
+		Start-Sleep -Milliseconds 500
+	}
+	Write-Log "all $($counts[1]) AgentJ keys show demo images"
+	# a moment for the canvas to draw the images OpenDeck holds
+	Start-Sleep -Seconds 2
 
 	$rect = Invoke-Js "(() => { const r = document.querySelector('[role=rowgroup]').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()"
 	$shot = Invoke-Cdp 'Page.captureScreenshot' @{
 		format = 'png'
 		clip   = @{ x = $rect[0]; y = $rect[1]; width = $rect[2]; height = $rect[3]; scale = 1 }
 	}
+	# and still all demo once it is taken
+	if (-not (Test-AllDemo ($counts = Get-DemoKeys))) { throw "a key left demo mode while the picture was taken ($($counts -join ', '))" }
+
 	Add-Type -AssemblyName System.Drawing
 	$full = [Drawing.Image]::FromStream((New-Object IO.MemoryStream (, [Convert]::FromBase64String($shot.data))))
 	$height = [int][Math]::Round($full.Height * $Width / $full.Width)
@@ -128,8 +202,10 @@ try {
 	$g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
 	$g.DrawImage($full, 0, 0, $Width, $height)
 	$g.Dispose()
-	$small.Save($Image, [Drawing.Imaging.ImageFormat]::Png)
+	$temporary = "$Image.new.png"
+	$small.Save($temporary, [Drawing.Imaging.ImageFormat]::Png)
 	$small.Dispose(); $full.Dispose()
+	Move-Item -LiteralPath $temporary -Destination $Image -Force
 	Write-Log "wrote $Image ($Width x $height, from $($rect[2]) x $($rect[3]) at the window's scale)"
 }
 catch {
@@ -137,16 +213,25 @@ catch {
 	Write-Log "ERROR: $_"
 }
 finally {
-	# back as it was: the profile shown, demo mode, OpenDeck without the port
-	if ($before -and $before -ne $ProfileName) {
-		try { $null = Select-Profile $before; Start-Sleep -Seconds 1 } catch { Write-Log "could not show $before again: $_" }
+	# Back as it was: the profile shown, demo mode, OpenDeck without the port.
+	# Each step is tried on its own; any that fails makes the run fail.
+	if ($before -and $before -ne $ProfileName -and $script:ws) {
+		try { $null = Select-Profile $before; Start-Sleep -Seconds 1; Write-Log "showing $before again" }
+		catch { $failed = $true; Write-Log "ERROR: could not show $before again: $_" }
 	}
-	if ($script:ws) { $script:ws.Dispose() }
-	Stop-OpenDeck
-	if (-not $hadDemo) { Remove-Item -LiteralPath $demo -Force -ErrorAction SilentlyContinue }
+	if ($script:ws) { try { $script:ws.Dispose() } catch {} }
+	try { Stop-OpenDeck } catch { $failed = $true; Write-Log "ERROR: could not stop OpenDeck: $_" }
+	if ($createdDemo) {
+		try { Remove-Item -LiteralPath $demo -Force } catch { Write-Log "ERROR: $_" }
+		if (Test-Path -LiteralPath $demo) { $failed = $true; Write-Log "ERROR: demo mode is still on ($demo)" }
+	}
+	[Environment]::SetEnvironmentVariable($debugVariable, $debugBefore, 'Process')
+	if (Test-DebugPort) { $failed = $true; Write-Log "ERROR: the DevTools port $Port still answers after stopping OpenDeck" }
 	try {
 		Start-Process -FilePath $opendeck -ArgumentList '--hide'
 		Write-Log 'started OpenDeck as usual'
+		Start-Sleep -Seconds 3
+		if (Test-DebugPort) { $failed = $true; Write-Log "ERROR: the DevTools port $Port answers on OpenDeck started as usual" }
 	}
 	catch {
 		$failed = $true

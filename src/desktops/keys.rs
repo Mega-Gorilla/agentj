@@ -50,8 +50,21 @@ struct Paging {
 	/// Pages turned by hand, by device. A device not here shows the page of
 	/// the current desktop.
 	turned: HashMap<String, usize>,
-	/// The current desktop when the pages were last drawn.
-	followed: Option<usize>,
+	/// The current desktop (index and GUID) when the pages were last drawn.
+	followed: Option<(usize, Option<String>)>,
+}
+
+impl Paging {
+	/// Windows went to another desktop: every device turns to its page. By
+	/// GUID as well as index: closing a desktop before the current one moves
+	/// the next desktop to the same index.
+	fn follow(&mut self, snap: &Snapshot) {
+		let now = (snap.current, snap.ids.get(snap.current).cloned());
+		if self.followed.as_ref() != Some(&now) {
+			self.turned.clear();
+			self.followed = Some(now);
+		}
+	}
 }
 
 static PAGING: LazyLock<Mutex<Paging>> = LazyLock::new(Default::default);
@@ -147,14 +160,7 @@ fn page_arrow(next: bool, page: &Page, occupants: &[Option<Occupants>]) -> Strin
 /// desktop, by index (`agents::keys::occupants`).
 pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 	let snap = &shown(snap);
-	{
-		// Windows went to another desktop: every device turns to its page.
-		let mut paging = paging();
-		if paging.followed != Some(snap.current) {
-			paging.turned.clear();
-			paging.followed = Some(snap.current);
-		}
-	}
+	paging().follow(snap);
 	let devices = device_keys().await;
 	let mut pages: HashMap<&str, Page> = HashMap::new();
 	for (id, keys) in &devices {
@@ -298,3 +304,27 @@ key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
 		Ok(())
 	}
 });
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn snap(ids: &[&str], current: usize) -> Snapshot {
+		Snapshot { names: ids.iter().map(|_| String::new()).collect(), ids: ids.iter().map(|i| (*i).to_owned()).collect(), current }
+	}
+
+	#[test]
+	fn a_page_turned_by_hand_stays_until_windows_goes_to_another_desktop() {
+		let mut paging = Paging::default();
+		let seven = snap(&["A", "B", "C", "D", "E", "F", "G"], 0);
+		paging.follow(&seven);
+		paging.turned.insert("deck".to_owned(), 1);
+		// redrawn on the same desktop: the page stays
+		paging.follow(&seven);
+		assert_eq!(paging.turned.get("deck"), Some(&1));
+		// the first desktop closed: B is now first and current, at the same
+		// index, and the page follows it
+		paging.follow(&snap(&["B", "C", "D", "E", "F", "G"], 0));
+		assert!(paging.turned.is_empty());
+	}
+}

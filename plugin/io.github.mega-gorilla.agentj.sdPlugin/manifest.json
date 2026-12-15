@@ -14,7 +14,7 @@
 		{
 			"UUID": "io.github.mega-gorilla.agentj.slot",
 			"Name": "Desktop",
-			"Tooltip": "One virtual desktop per key, numbered in reading order; with more desktops than keys, a page at a time. Shows its name; press to switch to it. Keys beyond the last desktop go dark.",
+			"Tooltip": "One virtual desktop per key, numbered in reading order; with more desktops than keys, a page at a time. Shows the names of its sessions (up to three, each in its state's colour) on a key in the colour of the first, or the desktop's name when nobody is there; press to switch to it. Keys beyond the last desktop go dark.",
 			"Icon": "imgs/slot",
 			"States": [{ "Image": "imgs/slot", "ShowTitle": false }],
 			"Controllers": ["Keypad"],
@@ -50,7 +50,7 @@
 		{
 			"UUID": "io.github.mega-gorilla.agentj.slotagents",
 			"Name": "Desktop Agents",
-			"Tooltip": "The Claude Code / Codex sessions on the desktop of the Desktop key in the same place (the first of these keys goes with the first Desktop key), one coloured tile each, Claude above Codex. Press to jump to the one that needs you most.",
+			"Tooltip": "The Claude Code / Codex sessions on the desktop of the Desktop key in the same place (the first of these keys goes with the first Desktop key), one coloured tile each, Claude above Codex; with more than four of one tool, three and +N. Press to jump to the one that needs you most.",
 			"Icon": "imgs/slotagents",
 			"States": [{ "Image": "imgs/slotagents", "ShowTitle": false }],
 			"Controllers": ["Keypad"],

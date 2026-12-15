@@ -27,9 +27,10 @@ pub async fn ordered(action: ActionUuid) -> Vec<Arc<Instance>> {
 	keys
 }
 
-/// Send `svg` to the key, unless it already shows it.
+/// Send `svg` to the key, unless it already shows it. Marked as drawn in
+/// demo mode or not (`render::mark`).
 pub async fn send(instance: &Instance, svg: String) {
-	let url = crate::render::data_url(&svg);
+	let url = crate::render::data_url(&crate::render::mark(svg, crate::demo::on()));
 	{
 		let mut sent = SENT.lock().await;
 		if sent.get(&instance.instance_id) == Some(&url) {

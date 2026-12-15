@@ -94,10 +94,10 @@ pub fn slot(index: usize, names: &[(&str, &str)], current: bool, background: Opt
 /// line counts the rest ("+2").
 pub const NAMES_PER_KEY: usize = 3;
 
-/// Where the names start, and how wide they may be: inside the panel, with
-/// room for the width estimate (`em_width`) falling a little short.
+/// Where the names start, and how wide they may be: inside the panel (to
+/// x = 130 of its 134), measured with `fit_width`'s careful guess.
 const NAME_X: f32 = 16.0;
-const NAME_W: f32 = 108.0;
+const NAME_W: f32 = 114.0;
 
 /// The names under a Desktop key's number, left-aligned, each in its colour:
 /// one large, or one per line, all in the size the longest needs.
@@ -111,7 +111,7 @@ fn name_lines(names: &[(&str, &str)]) -> String {
 	// (largest size, smallest, the first line's middle, line to line)
 	let (max, min, top, step) = match lines.len() {
 		1 => (34.0, 17.0, 90.0, 0.0),
-		2 => (24.0, 18.0, 73.0, 34.0),
+		2 => (24.0, 16.0, 73.0, 34.0),
 		_ => (20.0, 16.0, 63.0, 27.0),
 	};
 	let fitted: Vec<(String, f32, &str)> = lines
@@ -256,12 +256,31 @@ mod tests {
 		assert!(key.contains(HERE));
 	}
 
+	/// The size a name is drawn in on a slot key.
+	fn size_of(key: &str, name: &str) -> f32 {
+		let end = key.find(&format!(">{name}<")).expect("the name is drawn");
+		let start = key[..end].rfind("font-size=\"").expect("with a size") + "font-size=\"".len();
+		key[start..].split('"').next().unwrap().parse().unwrap()
+	}
+
+	#[test]
+	fn names_with_wide_letters_stay_inside_the_panel() {
+		// widths measured in Yu Gothic UI Bold, the font the keys use
+		for (name, measured_em) in [("common", 3.95), ("WWW管理", 4.86)] {
+			for names in [vec![(name, "#F8FAFC")], vec![(name, "#F8FAFC"), ("api", "#F8FAFC")]] {
+				let key = slot(1, &names, true, Some("#000000"));
+				let right = NAME_X + size_of(&key, name) * measured_em;
+				assert!(right <= 134.0, "{name} ends at {right}, past the panel");
+			}
+		}
+	}
+
 	#[test]
 	fn a_long_name_is_cut_to_fit() {
 		assert!(slot(6, &[("とても長い日本語のデスクトップの名前です", DESKTOP_NAME)], false, None).contains('…'));
 		// several names: one per line, the same size, a long one cut
 		let two = slot(1, &[("web-app", "#FB923C"), ("api-tests", "#F8FAFC")], false, None);
-		assert!(two.contains(">web-app<") && two.contains(">api-tests<") && two.matches(r#"font-size="22""#).count() == 2);
+		assert!(two.contains(">web-app<") && two.contains(">api-tests<") && two.matches(r#"font-size="23""#).count() == 2);
 		let long = slot(1, &[("とても長い日本語のセッションの名前", "#FB923C"), ("api", "#F8FAFC"), ("docs", "#4ADE80")], false, None);
 		assert!(long.contains('…') && long.matches(r#"font-size="16""#).count() == 3);
 		// more than fit: the last line counts the rest
