@@ -58,7 +58,7 @@ pub fn run() -> ExitCode {
 	let html = format!(
 		r#"<!doctype html><meta charset="utf-8"><title>AgentJ preview</title><style>{STYLE}</style>{}{sample}{grids}"#,
 		// the page of the current desktop, as the deck shows it
-		grid("Default", &default(&snap, &agents::keys::occupants(&snap), snap.current / 5)),
+		grid("Default", &default(&snap, &agents::keys::occupants(&snap, crate::demo::on()), snap.current / 5)),
 	);
 	let path = std::env::current_dir().unwrap_or_default().join("preview.html");
 	match std::fs::write(&path, html) {

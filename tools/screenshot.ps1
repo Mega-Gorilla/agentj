@@ -13,7 +13,8 @@
 # computer can drive OpenDeck), then as usual (tray only), with demo mode and
 # the profile shown as they were, also after a failure.
 # Exits 1 when a step fails, putting things back included (details in
-# dist\screenshot.log); the picture is then left as it was.
+# dist\screenshot.log); the picture is then left as it was: the new one
+# replaces it only after everything is back.
 param(
 	[string]$ProfileName = 'Default',
 	[string]$Image = 'docs\screenshot-desktops.png',
@@ -28,7 +29,8 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'opendeck.ps1')
 $log = Join-Path $root 'dist\screenshot.log'
 New-Item -ItemType Directory -Force (Split-Path -Parent $log) | Out-Null
-function Write-Log([string]$m) { Add-Content -LiteralPath $log -Value "$(Get-Date -Format 'HH:mm:ss') $m" -Encoding UTF8 }
+# never throws: a log that cannot be written must not stop putting things back
+function Write-Log([string]$m) { try { Add-Content -LiteralPath $log -Value "$(Get-Date -Format 'HH:mm:ss') $m" -Encoding UTF8 } catch {} }
 Set-Content -LiteralPath $log -Value "$(Get-Date -Format s) screenshot ($ProfileName -> $Image)" -Encoding UTF8
 if (-not [IO.Path]::IsPathRooted($Image)) { $Image = Join-Path $root $Image }
 $demo = Join-Path $env:LOCALAPPDATA 'AgentJ\demo'
@@ -44,7 +46,11 @@ function Wait-Task($task, [int]$seconds, [string]$what) {
 	$task
 }
 function New-Limit([int]$seconds) { (New-Object Threading.CancellationTokenSource ([TimeSpan]::FromSeconds($seconds))).Token }
+# Whether anything still listens on the port (a WebView2 that stopped
+# answering included), or answers on it.
 function Test-DebugPort {
+	$listening = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $Port }
+	if ($listening) { return $true }
 	try { $null = Invoke-RestMethod "http://127.0.0.1:$Port/json/version" -TimeoutSec 2; $true } catch { $false }
 }
 function Connect-Cdp {
@@ -138,11 +144,41 @@ function Get-DemoKeys {
 })()
 "@
 }
+# The profile each device shows, as OpenDeck holds it: device -> profile.
+function Get-ShownProfiles {
+	# an object, not a list of pairs: PowerShell would unroll a list of one
+	$byDevice = Invoke-Js @"
+(async () => {
+	const invoke = window.__TAURI_INTERNALS__.invoke;
+	const out = {};
+	for (const device of Object.keys(await invoke('get_devices'))) {
+		const profile = await invoke('get_selected_profile', { device });
+		out[device] = profile ? profile.id : '';
+	}
+	return out;
+})()
+"@
+	$shown = @{}
+	foreach ($p in $byDevice.PSObject.Properties) { $shown[$p.Name] = [string]$p.Value }
+	if ($shown.Count -eq 0) { throw 'OpenDeck has no device' }
+	$shown
+}
+# The window's picture of the key grid, as a PNG in base64.
+function Get-GridShot {
+	$rect = Invoke-Js "(() => { const r = document.querySelector('[role=rowgroup]').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()"
+	$shot = Invoke-Cdp 'Page.captureScreenshot' @{
+		format = 'png'
+		clip   = @{ x = $rect[0]; y = $rect[1]; width = $rect[2]; height = $rect[3]; scale = 1 }
+	}
+	$shot.data
+}
 function Test-AllDemo($counts) { $counts[0] -gt 0 -and $counts[1] -gt 0 -and $counts[2] -eq $counts[1] }
 
 $failed = $false
 $before = $null
+$profilesBefore = $null
 $createdDemo = $false
+$temporary = $null
 $debugBefore = [Environment]::GetEnvironmentVariable($debugVariable, 'Process')
 try {
 	Stop-OpenDeck
@@ -172,6 +208,7 @@ try {
 		if ((Get-Date) -gt $deadline) { throw 'no key grid in the window' }
 		Start-Sleep -Milliseconds 500
 	}
+	$profilesBefore = Get-ShownProfiles
 	$before = Select-Profile $ProfileName
 	Write-Log "showing $ProfileName (was $before)"
 
@@ -183,30 +220,36 @@ try {
 		Start-Sleep -Milliseconds 500
 	}
 	Write-Log "all $($counts[1]) AgentJ keys show demo images"
-	# a moment for the canvas to draw the images OpenDeck holds
-	Start-Sleep -Seconds 2
-
-	$rect = Invoke-Js "(() => { const r = document.querySelector('[role=rowgroup]').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()"
-	$shot = Invoke-Cdp 'Page.captureScreenshot' @{
-		format = 'png'
-		clip   = @{ x = $rect[0]; y = $rect[1]; width = $rect[2]; height = $rect[3]; scale = 1 }
+	# The window draws them on canvases a moment later: take the picture once
+	# two taken a second apart are the same, so that it shows what OpenDeck
+	# holds and not what the canvases showed before.
+	$deadline = (Get-Date).AddSeconds($Wait)
+	$data = Get-GridShot
+	while ($true) {
+		Start-Sleep -Seconds 1
+		$again = Get-GridShot
+		if ($again -eq $data) { break }
+		if ((Get-Date) -gt $deadline) { throw 'the window kept changing' }
+		$data = $again
 	}
 	# and still all demo once it is taken
 	if (-not (Test-AllDemo ($counts = Get-DemoKeys))) { throw "a key left demo mode while the picture was taken ($($counts -join ', '))" }
+	Write-Log 'the window shows the demo images and holds still'
 
 	Add-Type -AssemblyName System.Drawing
-	$full = [Drawing.Image]::FromStream((New-Object IO.MemoryStream (, [Convert]::FromBase64String($shot.data))))
+	$full = [Drawing.Image]::FromStream((New-Object IO.MemoryStream (, [Convert]::FromBase64String($data))))
 	$height = [int][Math]::Round($full.Height * $Width / $full.Width)
 	$small = New-Object Drawing.Bitmap $Width, $height
 	$g = [Drawing.Graphics]::FromImage($small)
 	$g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
 	$g.DrawImage($full, 0, 0, $Width, $height)
 	$g.Dispose()
-	$temporary = "$Image.new.png"
+	# beside the picture, under a name of its own; it takes the picture's
+	# place only once everything is back (below)
+	$temporary = Join-Path (Split-Path -Parent $Image) ("screenshot-" + [guid]::NewGuid().ToString('N') + '.png')
 	$small.Save($temporary, [Drawing.Imaging.ImageFormat]::Png)
+	Write-Log "took the picture ($Width x $height, from $($full.Width) x $($full.Height))"
 	$small.Dispose(); $full.Dispose()
-	Move-Item -LiteralPath $temporary -Destination $Image -Force
-	Write-Log "wrote $Image ($Width x $height, from $($rect[2]) x $($rect[3]) at the window's scale)"
 }
 catch {
 	$failed = $true
@@ -215,12 +258,37 @@ catch {
 finally {
 	# Back as it was: the profile shown, demo mode, OpenDeck without the port.
 	# Each step is tried on its own; any that fails makes the run fail.
-	if ($before -and $before -ne $ProfileName -and $script:ws) {
-		try { $null = Select-Profile $before; Start-Sleep -Seconds 1; Write-Log "showing $before again" }
+	# The profile: chosen again, then read back from OpenDeck until every
+	# device shows what it showed before.
+	$restoreProfiles = $profilesBefore -and $before -and $before -ne $ProfileName
+	if ($restoreProfiles) {
+		try {
+			if (-not $script:ws) { throw 'no connection to the window' }
+			$null = Select-Profile $before
+			$deadline = (Get-Date).AddSeconds(10)
+			while ($true) {
+				$now = Get-ShownProfiles
+				$wrong = @($profilesBefore.Keys | Where-Object { $now[$_] -ne $profilesBefore[$_] })
+				if ($wrong.Count -eq 0) { break }
+				if ((Get-Date) -gt $deadline) { throw "a device still shows another profile than before ($($wrong.Count))" }
+				Start-Sleep -Milliseconds 500
+			}
+			Write-Log "showing $before again"
+		}
 		catch { $failed = $true; Write-Log "ERROR: could not show $before again: $_" }
 	}
 	if ($script:ws) { try { $script:ws.Dispose() } catch {} }
 	try { Stop-OpenDeck } catch { $failed = $true; Write-Log "ERROR: could not stop OpenDeck: $_" }
+	# and as OpenDeck stored it, which is what it shows when it starts again
+	if ($restoreProfiles) {
+		foreach ($device in $profilesBefore.Keys) {
+			try {
+				$stored = (Get-Content -Raw -LiteralPath (Join-Path $env:APPDATA "opendeck\profiles\$device.json") | ConvertFrom-Json).selected_profile
+				if ($stored -ne $profilesBefore[$device]) { throw "stored $stored" }
+			}
+			catch { $failed = $true; Write-Log "ERROR: a device's stored profile is not the one from before: $_" }
+		}
+	}
 	if ($createdDemo) {
 		try { Remove-Item -LiteralPath $demo -Force } catch { Write-Log "ERROR: $_" }
 		if (Test-Path -LiteralPath $demo) { $failed = $true; Write-Log "ERROR: demo mode is still on ($demo)" }
@@ -236,6 +304,32 @@ finally {
 	catch {
 		$failed = $true
 		Write-Log "ERROR: could not start OpenDeck: $_"
+	}
+}
+# The new picture takes the place of the old one only now; on any failure it
+# is thrown away and the old one stays. Replace keeps the old one until the
+# new one is in place.
+if ($temporary -and (Test-Path -LiteralPath $temporary)) {
+	if ($failed) {
+		Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+	}
+	else {
+		try {
+			if (Test-Path -LiteralPath $Image) {
+				$backup = "$temporary.old"
+				[IO.File]::Replace($temporary, $Image, $backup)
+				Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+			}
+			else {
+				[IO.File]::Move($temporary, $Image)
+			}
+			Write-Log "wrote $Image"
+		}
+		catch {
+			$failed = $true
+			Write-Log "ERROR: could not put the picture in place: $_"
+			Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+		}
 	}
 }
 if ($failed) { Write-Log 'FAILED'; exit 1 }

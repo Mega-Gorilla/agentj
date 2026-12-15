@@ -120,15 +120,6 @@ fn neighbour(snap: &Snapshot, next: bool) -> Option<(usize, &str)> {
 	snap.names.get(index).map(|n| (index, n.as_str()))
 }
 
-/// The desktops as the keys show them: in demo mode, under made-up names.
-fn shown(snap: &Snapshot) -> Snapshot {
-	if !crate::demo::on() {
-		return snap.clone();
-	}
-	let names = (0..snap.count()).map(|i| crate::demo::DESKTOP_NAMES.get(i).copied().unwrap_or("").to_owned()).collect();
-	Snapshot { names, ..snap.clone() }
-}
-
 /// A desktop key: the desktop at `index`, under the name and in the colour of
 /// the agents on it (or its own name when nobody is there), or dark if there
 /// is no such desktop.
@@ -156,10 +147,10 @@ fn page_arrow(next: bool, page: &Page, occupants: &[Option<Occupants>]) -> Strin
 	crate::render::page_arrow(next, target, page.attention_toward(next, &attention))
 }
 
-/// Draw every visible desktop key. `occupants` are the agents on each
-/// desktop, by index (`agents::keys::occupants`).
+/// Draw every visible desktop key from `snap` as the keys show it (in demo
+/// mode, under made-up names: `deck::redraw`). `occupants` are the agents on
+/// each desktop, by index (`agents::keys::occupants`).
 pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
-	let snap = &shown(snap);
 	paging().follow(snap);
 	let devices = device_keys().await;
 	let mut pages: HashMap<&str, Page> = HashMap::new();

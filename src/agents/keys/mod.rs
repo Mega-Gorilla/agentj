@@ -98,7 +98,13 @@ fn lane_of(settings: &serde_json::Value) -> Option<Tool> {
 /// its key could not take the user anywhere. It shows up once a prompt or a
 /// window tells where it is.
 fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
-	let sessions = if crate::demo::on() { demo::sessions(snap, now_ms()) } else { super::visible() };
+	agent_view_as(snap, crate::demo::on())
+}
+
+/// `agent_view`, the made-up sessions or the real ones as `demo` says: a
+/// redraw decides once for all its keys (`deck::redraw`).
+fn agent_view_as(snap: &Snapshot, demo: bool) -> Vec<(View, usize)> {
+	let sessions = if demo { demo::sessions(snap, now_ms()) } else { super::visible() };
 	let mut unplaced = Vec::new();
 	let mut list: Vec<_> = sessions
 		.into_iter()
@@ -124,9 +130,9 @@ fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
 
 /// How the agents on each desktop show on its Desktop and Desktop Agents
 /// keys, by desktop index: `None` where no session is. From the same sessions
-/// as the AI keys.
-pub fn occupants(snap: &Snapshot) -> Vec<Option<Occupants>> {
-	occupants_of(&agent_view(snap), snap.count())
+/// as the AI keys; made up when `demo` is.
+pub fn occupants(snap: &Snapshot, demo: bool) -> Vec<Option<Occupants>> {
+	occupants_of(&agent_view_as(snap, demo), snap.count())
 }
 
 fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
@@ -203,9 +209,10 @@ async fn devices(sessions: &[(View, usize)]) -> HashMap<String, Device> {
 		.collect()
 }
 
-/// Draw every visible AI key.
-pub async fn draw(snap: &Snapshot) {
-	let sessions = agent_view(snap);
+/// Draw every visible AI key, from `snap` as the keys show it and with the
+/// made-up sessions when `demo` is (`deck::redraw`).
+pub async fn draw(snap: &Snapshot, demo: bool) {
+	let sessions = agent_view_as(snap, demo);
 	let devices = devices(&sessions).await;
 	let (settings, detail, swept) = {
 		let mut keys = keys();
