@@ -126,8 +126,13 @@ impl Action for AgentAction {
 			let sessions = agent_view(&desktops::get().snapshot());
 			let Some(i) = picked(&sessions, &device, &key).await else { return };
 			let (view, _) = &sessions[i];
+			// checked under the same lock it is opened under: the summary key,
+			// held meanwhile, may have opened its settings screen
+			if !keys().screen.open_detail(&device, &view.id, Instant::now()) {
+				log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
+				return;
+			}
 			log::info!("{:?} {}: key held, detail screen", view.tool, view.label);
-			keys().screen = Screen::Detail { device, session: view.id.clone(), touched: Instant::now() };
 			redraw_all().await;
 		});
 		Ok(())
@@ -250,7 +255,7 @@ impl Action for AgentsSummaryAction {
 				if !keys.presses.summary_held(press) {
 					return;
 				}
-				keys.screen = Screen::Settings { touched: Instant::now() };
+				keys.screen.open_settings(Instant::now());
 			}
 			log::info!("summary key held: settings screen");
 			redraw_all().await;

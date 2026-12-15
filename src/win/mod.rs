@@ -3,6 +3,7 @@
 //! Nothing here knows about agents or keys, and every `unsafe` block of the
 //! plugin is in here.
 
+pub mod file;
 pub mod input;
 pub mod time;
 pub mod uia;

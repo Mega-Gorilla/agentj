@@ -209,7 +209,9 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 	}
 	let mut json = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;
 	json.push('\n');
-	paths::write_atomic(file, json.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+	// Written in place, as it always was, not through a new file: the file keeps
+	// whatever access rights it has, and the backup above covers a failed write.
+	std::fs::write(file, json).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
 	let what = format!("{} ({})", if command.is_some() { "hooks installed" } else { "hooks removed" }, file.display());
 	Ok(Done { what, changed: true })
 }
@@ -346,10 +348,23 @@ mod tests {
 	}
 
 	#[test]
-	fn every_event_acted_on_is_installed_for_some_agent() {
-		for hook in Hook::ALL {
-			assert!(targets().iter().any(|t| t.events.contains(&hook)), "{hook:?} is installed for no agent");
+	fn the_events_acted_on_are_exactly_the_events_installed() {
+		// each installed name is read back as the event it was installed as
+		for target in targets() {
+			for &hook in target.events {
+				assert_eq!(Hook::from(hook.name().to_owned()), hook, "{} reads back as another event", hook.name());
+			}
 		}
+		// every event acted on is installed for some agent, and nothing else is
+		let mut installed: Vec<&str> = targets().iter().flat_map(|t| t.events.iter().map(|h| h.name())).collect();
+		installed.sort_unstable();
+		installed.dedup();
+		let mut acted_on: Vec<&str> = Hook::ALL.iter().map(|h| h.name()).collect();
+		acted_on.sort_unstable();
+		let count = acted_on.len();
+		acted_on.dedup();
+		assert_eq!(acted_on.len(), count, "an event is in Hook::ALL twice");
+		assert_eq!(installed, acted_on);
 		assert_eq!(targets().iter().map(|t| t.tool).collect::<Vec<_>>(), Tool::ALL);
 	}
 

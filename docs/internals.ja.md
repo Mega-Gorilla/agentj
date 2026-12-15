@@ -15,10 +15,11 @@ src/
 ├─ bin/agentj-hook.rs    フックから呼ばれ、イベントをプラグインへ送る小さな exe（protocol を使う）
 ├─ deck.rs          どのキーにも要るもの（画像の送信、並び順、描き直し、アクションの定型 key_action!）
 ├─ render.rs        描画の共通部品
-├─ paths.rs         データとホームの置き場所、JSON の安全な読み書き（一時ファイルに書いてから置き換える）
+├─ paths.rs         データとホームの置き場所、JSON の安全な読み書き（新しい一時ファイルに書いてから置き換える。読めないときと、ないときを分ける）
 ├─ clock.rs         現在時刻
 ├─ demo.rs          デモモード（スクリーンショット用の架空の表示）と架空のデスクトップ名
 ├─ win/             Windows API の薄い包み（エージェントのことを知らない）
+│  ├─ file.rs       ファイルの置き換え（元のファイルのアクセス権を保つ）
 │  ├─ window.rs     ウィンドウの一覧、手前のウィンドウ、前面に出す
 │  ├─ input.rs      入力の送信（Win+Ctrl+←/→ での切り替えの予備）
 │  ├─ uia.rs        UI Automation（ウィンドウ内の文書名の読み取り）
@@ -277,7 +278,7 @@ pwsh tools\outside.ps1 tools\deploy.ps1 -ApplyLayout   # layout\ の全プロフ
 pwsh tools\make-layouts.ps1             # layout\*.json を作り直す
 ```
 
-GitHub Actions（`.github/workflows/ci.yml`）が push と pull request のたびに、windows-latest で整形、clippy、テストを確かめる。
+GitHub Actions（`.github/workflows/ci.yml`）が main への push と pull request のたびに、windows-latest で整形、clippy、テストを確かめる。
 
 `deploy.ps1` は、利用者が zip を入れたときと同じ形（実フォルダーへのコピー）で入れる。経過は `dist\deploy.log` に書く。失敗時は終了コード 1 を返し、
 OpenDeck は起動し直す。`-ApplyLayout` は15キー（3×5）の機種用で、OpenDeck が止まっている間にプロファイルを書く

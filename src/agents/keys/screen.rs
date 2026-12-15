@@ -58,6 +58,22 @@ impl Screen {
 		self.detail(now).is_some_and(|(d, _)| d == device)
 	}
 
+	/// Open the detail screen about `session` on `device`, unless the
+	/// settings screen is open: that one stays until it is closed. Returns
+	/// whether it opened.
+	pub fn open_detail(&mut self, device: &str, session: &str, now: Instant) -> bool {
+		if self.settings_open(now) {
+			return false;
+		}
+		*self = Screen::Detail { device: device.to_owned(), session: session.to_owned(), touched: now };
+		true
+	}
+
+	/// Open the settings screen, in place of whatever is open.
+	pub fn open_settings(&mut self, now: Instant) {
+		*self = Screen::Settings { touched: now };
+	}
+
 	/// A press on the open screen: it stays open for another `IDLE`.
 	pub fn touch(&mut self, now: Instant) {
 		if let Screen::Settings { touched } | Screen::Detail { touched, .. } = self {
@@ -177,6 +193,34 @@ mod tests {
 		assert!(!screen.settings_open(now));
 		assert_eq!(screen.detail(now), Some(("A".to_owned(), "s".to_owned())));
 		assert_eq!(screen.detail(now + IDLE * 2), None);
+	}
+
+	#[test]
+	fn holding_both_keys_keeps_the_settings_screen() {
+		// the summary key held first, a session key a moment later
+		let start = Instant::now();
+		let mut presses = Presses::default();
+		let mut screen = Screen::Keys;
+		let summary = presses.summary_down();
+		let session = presses.session_down("k1");
+		// the summary key's timer runs out first
+		assert!(presses.summary_held(summary));
+		screen.open_settings(start + LONG_PRESS);
+		// then the session key's: it is still held, but settings stay open
+		assert!(presses.session_held("k1", session));
+		assert!(!screen.open_detail("A", "s", start + LONG_PRESS + Duration::from_millis(100)));
+		assert!(screen.settings_open(start + LONG_PRESS + Duration::from_millis(100)));
+		// both let go: neither release is a press
+		assert_eq!(presses.summary_up(), Release::Long);
+		assert_eq!(presses.session_up("k1"), Release::Long);
+
+		// the other way round, settings take over from the detail screen
+		let mut screen = Screen::Keys;
+		assert!(screen.open_detail("A", "s", start));
+		screen.open_settings(start);
+		assert!(screen.settings_open(start) && screen.detail(start).is_none());
+		// and once settings have closed by themselves, a detail screen opens
+		assert!(screen.open_detail("A", "s", start + IDLE * 2));
 	}
 
 	#[test]
