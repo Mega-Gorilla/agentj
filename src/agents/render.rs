@@ -1,7 +1,8 @@
 //! What the AI keys look like.
 
 use super::{State, Tool};
-use crate::render::{centered, fit, svg};
+use crate::desktops::Occupants;
+use crate::render::{HERE, centered, fit, svg};
 
 fn elapsed(ms: u64) -> String {
 	let minutes = ms / 60_000;
@@ -58,27 +59,45 @@ fn tool_name(tool: Tool) -> (&'static str, &'static str) {
 	}
 }
 
+/// The tool's name and its colour on a key of the given state: white on the
+/// strong state colours, which the tool colours do not read well on.
+fn tool_on(tool: Tool, state: State, stale: bool) -> (&'static str, &'static str) {
+	let (name, colour) = tool_name(tool);
+	if !stale && !state.at_work() { (name, "#FFFFFF") } else { (name, colour) }
+}
+
+/// How the sessions on one desktop show on its Desktop key: how many of each
+/// tool there are, and the most pressing state of them (`top`, with whether
+/// it is stalled). Colours and names as on the AI keys, but for Idle alone:
+/// green stays for an answer to read, so a desktop where every session is
+/// just open is dark, with "Idle" in green.
+pub fn occupants(claude: usize, codex: usize, (state, stale): (State, bool)) -> Occupants {
+	let (background, label, label_colour) = look(state, stale);
+	let (background, label) = match (state, stale) {
+		(State::Idle, false) => ("#1E293B", Some((label, "#4ADE80"))),
+		(State::Working, false) => (background, None),
+		_ => (background, Some((label, label_colour))),
+	};
+	// Idle is drawn dark here, so the tool colours read on it.
+	let on = if state == State::Idle { State::Working } else { state };
+	let row = |tool, count| {
+		let (name, colour) = tool_on(tool, on, stale);
+		(name, colour, count)
+	};
+	Occupants { rows: vec![row(Tool::Claude, claude), row(Tool::Codex, codex)], background, label }
+}
+
 /// One AI session: tool, desktop number, name, state and how long it has been in it.
 pub fn agent(card: &AgentCard) -> String {
 	let (background, label, label_colour) = look(card.state, card.stale);
-	let (tool, mut tool_colour) = tool_name(card.tool);
-	if !card.stale && !matches!(card.state, State::Working | State::Background | State::Reviewing) {
-		// The tool colours do not read well on the strong state colours.
-		tool_colour = "#FFFFFF";
-	}
+	let (tool, tool_colour) = tool_on(card.tool, card.state, card.stale);
 	let desktop = format!(
 		r##"<rect x="100" y="12" width="32" height="26" rx="5" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="2"/><text x="116" y="25" font-size="18" font-weight="700" fill="#FFFFFF" fill-opacity="0.7" text-anchor="middle" dominant-baseline="central">{}</text>"##,
 		card.desktop + 1
 	);
 	let (name, name_size) = fit(card.name, 30.0, 15.0);
 	let (status, status_size) = fit(&format!("{label} {}", elapsed(card.elapsed_ms)), 22.0, 14.0);
-	// "You are here": a red frame, with a thin white line inside so that it
-	// also reads on the orange and red backgrounds.
-	let frame = if card.here {
-		r##"<rect x="3.5" y="3.5" width="137" height="137" rx="10" fill="none" stroke="#FF3B30" stroke-width="7"/><rect x="7.75" y="7.75" width="128.5" height="128.5" rx="7" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>"##
-	} else {
-		""
-	};
+	let frame = if card.here { HERE } else { "" };
 	let inner = format!(
 		r#"<text x="14" y="30" font-size="19" font-weight="700" fill="{tool_colour}">{tool}</text>{desktop}{}{}{frame}"#,
 		centered(74.0, name_size, "#FFFFFF", 700, &name),

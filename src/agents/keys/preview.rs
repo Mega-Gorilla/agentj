@@ -5,8 +5,8 @@ use super::demo;
 use super::face::{self, Overlay, Scene};
 use crate::agents::layout::DevicePage;
 use crate::agents::prefs::Prefs;
-use crate::agents::{State, Tool};
-use crate::desktops::Snapshot;
+use crate::agents::{State, Tool, View};
+use crate::desktops::{Occupants, Snapshot};
 
 /// The suggested 3x5 layout (`layout/AI.json`) with the made-up sessions,
 /// and a stalled one on a sixth desktop to fill a second page; then the
@@ -54,8 +54,54 @@ pub fn preview() -> Vec<(String, Vec<String>)> {
 	out
 }
 
+/// Made-up desktops for `desktops_sample`, beyond the demo ones: a long
+/// Japanese name, two more, and one never renamed with no agent on it.
+const MORE_DESKTOPS: [&str; 4] = ["とても長い日本語のデスクトップの名前", "build", "notes", ""];
+
+/// Made-up desktops and the agents on them, for the Desktop keys' preview
+/// (`desktops::keys::preview`), as if desktop 3 were showing: every state,
+/// states mixed on one desktop, a stalled session, a desktop with Idle alone,
+/// one with an error and 12 sessions of a tool, one working only, and one
+/// with nobody.
+pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
+	let names: Vec<String> = crate::demo::DESKTOP_NAMES.iter().chain(&MORE_DESKTOPS).map(|n| (*n).to_owned()).collect();
+	let snap = Snapshot { ids: (0..names.len()).map(|i| format!("D{i}")).collect(), names, current: 2 };
+	let mut sessions: Vec<_> = demo::preview_sessions(&snap, 0)
+		.into_iter()
+		.filter_map(|s| {
+			let desktop = snap.ids.iter().position(|d| Some(d) == s.desktop.as_ref())?;
+			Some((s, desktop))
+		})
+		.collect();
+	let more = |tool, state, desktop| (View { tool, state, ..sessions[0].0.clone() }, desktop);
+	let first = crate::demo::DESKTOP_NAMES.len();
+	let mut extra = vec![more(Tool::Codex, State::Idle, first), more(Tool::Claude, State::Error, first + 1)];
+	extra.extend((0..12).map(|_| more(Tool::Codex, State::Working, first + 1)));
+	extra.push(more(Tool::Claude, State::Working, first + 2));
+	sessions.extend(extra);
+	let occupants = super::occupants_of(&sessions, snap.count());
+	(snap, occupants)
+}
+
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn the_desktop_preview_fills_the_layout_and_shows_each_kind_of_desktop() {
+		let (snap, occupants) = super::desktops_sample();
+		let keys = crate::desktops::keys::preview(&snap, &occupants);
+		assert_eq!(keys.len(), 15);
+		let has = |key: usize, text: &str| keys[key].contains(text);
+		// mixed on desktop 2: Approve over Working; stalled on 6; Idle alone on 7
+		assert!(has(1, ">Approve<") && has(5, ">Stalled?<") && has(6, ">Idle<"));
+		// Idle alone is not green, an answer is
+		let green = r##"fill="#15803D""##;
+		assert!(!has(6, green) && has(0, green));
+		// 12 sessions of one tool; working only shows no state name
+		assert!(has(7, ">12<") && has(7, ">Error<") && !has(8, "Working"));
+		// nobody on desktop 10: as it always looked; desktop 3 is framed
+		assert!(!has(9, ">Claude<") && !has(9, ">Codex<") && has(2, "#FF3B30"));
+	}
+
 	#[test]
 	fn every_screen_fills_the_whole_layout() {
 		let screens = super::preview();

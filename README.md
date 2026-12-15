@@ -17,6 +17,8 @@ is over, but a background command or subagent it started is still running). Code
 - The summary key counts what needs you, and takes you to the session that has waited longest; press it again for the
   next one.
 - Keys for the virtual desktops themselves: one key per desktop with its name, previous / next, current / total.
+  A desktop's key also shows how many Claude Code and Codex sessions are on it, coloured by the one that most needs
+  you, so you can keep this profile up and still go straight to a desktop that needs you.
 
 "J" is for Jump.
 
@@ -25,9 +27,10 @@ is over, but a background command or subagent it started is still running). Code
 *The AI profile. Each column is a virtual desktop (its number top right); the red frame marks the desktop you are on.
 `web-app` on desktop 2 waits for your approval, so the summary key counts it under "Needs you".*
 
-![The Desktop profile: one key per virtual desktop with its name, and previous / current / next](docs/screenshot-desktops.png)
+![The Desktop profile: one key per virtual desktop with its name and the agents on it, and previous / current / next](docs/screenshot-desktops.png)
 
-*The Desktop profile: one key per virtual desktop, the current one in blue.*
+*The Desktop profile: one key per virtual desktop, with how many agents are on it, coloured by the state that most
+needs you. The red frame marks the desktop you are on.*
 
 (Both pictures are from OpenDeck's window, with made-up session and desktop names.)
 

@@ -44,10 +44,12 @@ pub fn run() -> ExitCode {
 		println!("  desktop {:?}: {:?}", desktop_of(&w), w.title);
 	}
 
+	let (sample_desktops, sample_occupants) = agents::keys::desktops_sample();
+	let sample = grid("Default (sample data)", &desktops::keys::preview(&sample_desktops, &sample_occupants));
 	let grids: String = agents::keys::preview().iter().map(|(title, keys)| grid(title, keys)).collect();
 	let html = format!(
-		r#"<!doctype html><meta charset="utf-8"><title>AgentJ preview</title><style>{STYLE}</style>{}{grids}"#,
-		grid("Default", &desktops::keys::preview(&snap))
+		r#"<!doctype html><meta charset="utf-8"><title>AgentJ preview</title><style>{STYLE}</style>{}{sample}{grids}"#,
+		grid("Default", &desktops::keys::preview(&snap, &agents::keys::occupants(&snap))),
 	);
 	let path = std::env::current_dir().unwrap_or_default().join("preview.html");
 	match std::fs::write(&path, html) {

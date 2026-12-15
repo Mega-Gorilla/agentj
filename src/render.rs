@@ -61,6 +61,10 @@ pub fn centered(y: f32, size: f32, fill: &str, weight: u16, text: &str) -> Strin
 	)
 }
 
+/// "You are here": a red frame, with a thin white line inside so that it
+/// also reads on the orange and red backgrounds. Drawn over a key.
+pub const HERE: &str = r##"<rect x="3.5" y="3.5" width="137" height="137" rx="10" fill="none" stroke="#FF3B30" stroke-width="7"/><rect x="7.75" y="7.75" width="128.5" height="128.5" rx="7" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>"##;
+
 /// A key with nothing behind it.
 pub fn empty() -> String {
 	svg("#000000", "")

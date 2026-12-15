@@ -122,6 +122,7 @@ pub async fn redraw(resend: bool) {
 		SENT.lock().await.clear();
 	}
 	let snap = crate::desktops::get().snapshot();
-	crate::desktops::keys::draw(&snap).await;
+	let occupants = crate::agents::keys::occupants(&snap);
+	crate::desktops::keys::draw(&snap, &occupants).await;
 	crate::agents::keys::draw(&snap).await;
 }

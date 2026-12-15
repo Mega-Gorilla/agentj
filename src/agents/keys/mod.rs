@@ -29,17 +29,18 @@ use super::layout::DevicePage;
 use super::{Tool, View, prefs};
 use crate::clock::now_ms;
 use crate::deck::{ordered, send};
-use crate::desktops::{self, Snapshot, Target};
+use crate::desktops::{self, Occupants, Snapshot, Target};
 
 mod actions;
 mod demo;
 mod detail;
 mod face;
+mod occupancy;
 mod preview;
 mod screen;
 
 pub use self::actions::register;
-pub use self::preview::preview;
+pub use self::preview::{desktops_sample, preview};
 
 const AGENT: ActionUuid = "io.github.mega-gorilla.agentj.agent";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.agents";
@@ -119,6 +120,16 @@ fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
 		keys.unplaced = unplaced;
 	}
 	list
+}
+
+/// How the agents on each desktop show on the Desktop keys, by desktop
+/// index: `None` where no session is. From the same sessions as the AI keys.
+pub fn occupants(snap: &Snapshot) -> Vec<Option<Occupants>> {
+	occupants_of(&agent_view(snap), snap.count())
+}
+
+fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
+	occupancy::tally(sessions, desktops).into_iter().map(|t| t.top.map(|top| super::render::occupants(t.claude, t.codex, top))).collect()
 }
 
 /// One device's AI Session keys and the page they show.

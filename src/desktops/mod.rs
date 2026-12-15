@@ -11,6 +11,8 @@
 pub mod keys;
 mod render;
 
+pub use self::render::Occupants;
+
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;

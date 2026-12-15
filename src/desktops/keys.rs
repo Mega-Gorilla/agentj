@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use openaction::*;
 
-use super::{Snapshot, Target, get, render};
+use super::{Occupants, Snapshot, Target, get, render};
 use crate::deck::{appeared, describe, forget, key_action, ordered, send};
 
 const SLOT: ActionUuid = "io.github.mega-gorilla.agentj.slot";
@@ -43,23 +43,25 @@ fn shown(snap: &Snapshot) -> Snapshot {
 	Snapshot { names, ..snap.clone() }
 }
 
-/// A desktop key: the desktop at `index`, or dark if there is none.
-fn slot_face(snap: &Snapshot, index: usize) -> String {
+/// A desktop key: the desktop at `index`, with the agents on it, or dark if
+/// there is no such desktop.
+fn slot_face(snap: &Snapshot, index: usize, occupants: &[Option<Occupants>]) -> String {
 	match snap.names.get(index) {
-		Some(name) => render::slot(index, name, index == snap.current),
+		Some(name) => render::slot(index, name, index == snap.current, occupants.get(index).and_then(Option::as_ref)),
 		None => crate::render::empty(),
 	}
 }
 
-/// Draw every visible desktop key.
-pub async fn draw(snap: &Snapshot) {
+/// Draw every visible desktop key. `occupants` are the agents on each
+/// desktop, by index (`agents::keys::occupants`).
+pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 	let snap = &shown(snap);
 	let mut seen_per_device: HashMap<String, usize> = HashMap::new();
 	for slot in ordered(SLOT).await {
 		let counter = seen_per_device.entry(slot.device_id.clone()).or_insert(0);
 		let index = *counter;
 		*counter += 1;
-		send(&slot, slot_face(snap, index)).await;
+		send(&slot, slot_face(snap, index, occupants)).await;
 	}
 
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
@@ -77,9 +79,9 @@ pub async fn draw(snap: &Snapshot) {
 /// The suggested 3x5 layout (`layout/Default.json`) as it would look now, for
 /// `--selftest`: 10 slots, then prev / info / next and two keys that are not
 /// ours.
-pub fn preview(snap: &Snapshot) -> Vec<String> {
+pub fn preview(snap: &Snapshot, occupants: &[Option<Occupants>]) -> Vec<String> {
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
-	let mut keys: Vec<String> = (0..10).map(|i| slot_face(snap, i)).collect();
+	let mut keys: Vec<String> = (0..10).map(|i| slot_face(snap, i, occupants)).collect();
 	keys.push(render::arrow(false, neighbour(snap, false)));
 	keys.push(render::info(current, snap.count()));
 	keys.push(render::arrow(true, neighbour(snap, true)));
