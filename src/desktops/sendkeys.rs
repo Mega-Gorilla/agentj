@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-	INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
-	VIRTUAL_KEY, VK_LCONTROL, VK_LEFT, VK_LWIN, VK_RIGHT,
+	INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+	VK_LCONTROL, VK_LEFT, VK_LWIN, VK_RIGHT,
 };
 
 fn key(vk: VIRTUAL_KEY, up: bool, extended: bool) -> INPUT {
@@ -15,12 +15,7 @@ fn key(vk: VIRTUAL_KEY, up: bool, extended: bool) -> INPUT {
 	if extended {
 		flags |= KEYEVENTF_EXTENDEDKEY;
 	}
-	INPUT {
-		r#type: INPUT_KEYBOARD,
-		Anonymous: INPUT_0 {
-			ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-		},
-	}
+	INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
 }
 
 /// Move `delta` desktops to the right (positive) or left (negative).

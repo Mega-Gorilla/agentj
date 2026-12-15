@@ -478,8 +478,8 @@ impl Event {
 fn next_state(event: &Event) -> Option<State> {
 	match event.hook_event_name.as_str() {
 		"SessionStart" => Some(State::Idle),
-		"UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PostToolBatch" | "PreCompact"
-		| "PostCompact" | "SubagentStart" => Some(State::Working),
+		"UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PostToolBatch" | "PreCompact" | "PostCompact"
+		| "SubagentStart" => Some(State::Working),
 		// agent_needs_input is left out: it also carries auto-mode classifier
 		// notices that need nobody.
 		"Notification" => match event.notification_type.as_deref() {
@@ -650,7 +650,10 @@ impl Tracker {
 			});
 			let label = session.label();
 			match (typed_in, recent.first()) {
-				(_, Some(front)) if held => log::info!("{tool:?} {label}: prompt held while busy or sent by Claude Code itself, desktop of {:?} not used", front.title),
+				(_, Some(front)) if held => log::info!(
+					"{tool:?} {label}: prompt held while busy or sent by Claude Code itself, desktop of {:?} not used",
+					front.title
+				),
 				(Some((desktop, evidence, window)), _) => {
 					if !session.place(window, evidence) && session.desktop.as_deref() != Some(desktop) {
 						log::info!(
@@ -1177,10 +1180,8 @@ fn store_path() -> Option<PathBuf> {
 
 fn load() -> HashMap<String, Session> {
 	let now = now_ms();
-	let mut sessions: HashMap<String, Session> = store_path()
-		.and_then(|p| std::fs::read(p).ok())
-		.and_then(|b| serde_json::from_slice(&b).ok())
-		.unwrap_or_default();
+	let mut sessions: HashMap<String, Session> =
+		store_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 	sessions.retain(|_, s| now.saturating_sub(s.last.max(s.since).max(s.ended.unwrap_or(0))) < FORGET_MS);
 	for s in sessions.values_mut() {
 		// Files from before approvals were tracked per call kept them here.
@@ -1250,12 +1251,12 @@ mod tests {
 	#[test]
 	fn another_calls_finish_does_not_clear_a_pending_approval() {
 		let mut t = Tracker::default();
-		feed(&mut t, Tool::Claude, false, vec![
-			tool("PreToolUse", 10, "a", 1),
-			tool("PreToolUse", 11, "b", 2),
-			ask(12, 1),
-			tool("PostToolUse", 20, "b", 2),
-		]);
+		feed(
+			&mut t,
+			Tool::Claude,
+			false,
+			vec![tool("PreToolUse", 10, "a", 1), tool("PreToolUse", 11, "b", 2), ask(12, 1), tool("PostToolUse", 20, "b", 2)],
+		);
 		assert_eq!(state(&t, Tool::Claude, 21, false), State::Permission);
 		feed(&mut t, Tool::Claude, false, vec![tool("PostToolUse", 30, "a", 1)]);
 		assert_eq!(state(&t, Tool::Claude, 31, false), State::Working);
@@ -1538,11 +1539,8 @@ mod tests {
 	#[test]
 	fn codex_borrows_the_same_named_claude_desktop() {
 		let codex = named(Tool::Codex, "x", "Alpha01", None);
-		let t = tracker(vec![
-			codex.clone(),
-			named(Tool::Claude, "a", "alpha01 ", Some("D3")),
-			named(Tool::Claude, "b", "Alpha02", Some("D4")),
-		]);
+		let t =
+			tracker(vec![codex.clone(), named(Tool::Claude, "a", "alpha01 ", Some("D3")), named(Tool::Claude, "b", "Alpha02", Some("D4"))]);
 		assert_eq!(t.namesake_desktop(&codex).as_deref(), Some("D3"));
 	}
 
@@ -1612,7 +1610,12 @@ mod tests {
 	#[test]
 	fn a_turn_ending_with_background_work_going_on_is_background_until_it_wakes_up() {
 		let mut t = Tracker::default();
-		feed(&mut t, Tool::Claude, false, vec![ev("UserPromptSubmit", 10), stop_with(20, &[("shell", "running"), ("subagent", "running")])]);
+		feed(
+			&mut t,
+			Tool::Claude,
+			false,
+			vec![ev("UserPromptSubmit", 10), stop_with(20, &[("shell", "running"), ("subagent", "running")])],
+		);
 		assert_eq!(state(&t, Tool::Claude, 21, false), State::Background);
 		// the work is done: Claude Code wakes the session up for a turn of its own
 		// ... and nobody typed that prompt, so whatever is in front says nothing

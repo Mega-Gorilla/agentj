@@ -31,12 +31,10 @@ fn init_logging(to_file: bool) {
 	let config = ConfigBuilder::new().set_time_offset_to_local().unwrap_or_else(|b| b).build();
 	// Keep the previous run's log: a restart (deploy) would otherwise wipe
 	// what led up to it.
-	let file = to_file
-		.then(|| paths::data_file("agentj.log"))
-		.and_then(|p| {
-			let _ = std::fs::rename(&p, p.with_file_name("agentj.prev.log"));
-			std::fs::File::create(p).ok()
-		});
+	let file = to_file.then(|| paths::data_file("agentj.log")).and_then(|p| {
+		let _ = std::fs::rename(&p, p.with_file_name("agentj.prev.log"));
+		std::fs::File::create(p).ok()
+	});
 	let _ = match file {
 		Some(f) => WriteLogger::init(LevelFilter::Info, config, f),
 		None => TermLogger::init(LevelFilter::Info, config, TerminalMode::Stdout, ColorChoice::Never),

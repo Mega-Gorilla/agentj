@@ -26,8 +26,7 @@ pub struct Pages {
 /// (all of them when no key is set to a tool).
 pub fn paginate(lanes: &[Option<Tool>], sessions: &[(Tool, usize)]) -> Pages {
 	const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
-	let rows: Vec<Vec<usize>> =
-		TOOLS.iter().map(|t| (0..lanes.len()).filter(|&k| lanes[k] == Some(*t)).collect()).collect();
+	let rows: Vec<Vec<usize>> = TOOLS.iter().map(|t| (0..lanes.len()).filter(|&k| lanes[k] == Some(*t)).collect()).collect();
 	let spare: Vec<usize> = (0..lanes.len()).filter(|&k| lanes[k].is_none()).collect();
 	let width = rows.iter().map(Vec::len).filter(|&n| n > 0).min().unwrap_or(0);
 	let row_of = |j: usize| TOOLS.iter().position(|t| *t == sessions[j].0).filter(|&r| !rows[r].is_empty());
@@ -164,10 +163,7 @@ mod tests {
 		// desktop 2 needs 2 columns but only 1 is left on page 1
 		let sessions = [(Claude, 0), (Claude, 1), (Claude, 2), (Claude, 2), (Codex, 2)];
 		let pages = paginate(&LANES3, &sessions);
-		assert_eq!(
-			pages.keys,
-			vec![vec![Some(0), Some(1), None, None, None, None], vec![Some(2), Some(3), None, Some(4), None, None]]
-		);
+		assert_eq!(pages.keys, vec![vec![Some(0), Some(1), None, None, None, None], vec![Some(2), Some(3), None, Some(4), None, None]]);
 		assert_eq!(pages.page_of, vec![Some(0), Some(0), Some(1), Some(1), Some(1)]);
 	}
 
@@ -189,7 +185,17 @@ mod tests {
 	}
 
 	fn view(state: State, since: u64) -> View {
-		View { id: String::new(), tool: Claude, label: String::new(), state, stale: false, since, desktop: None, window: None, detail: Default::default() }
+		View {
+			id: String::new(),
+			tool: Claude,
+			label: String::new(),
+			state,
+			stale: false,
+			since,
+			desktop: None,
+			window: None,
+			detail: Default::default(),
+		}
 	}
 
 	#[test]
@@ -197,7 +203,7 @@ mod tests {
 		use State::*;
 		let sessions = [
 			(view(Done, 10), 4),
-			(view(Working, 1), 0),     // needs nobody
+			(view(Working, 1), 0), // needs nobody
 			(view(Permission, 50), 2),
 			(view(Permission, 40), 5), // waiting longer than the one on 2
 			(view(Done, 20), 2),       // desktop 2 is already a stop

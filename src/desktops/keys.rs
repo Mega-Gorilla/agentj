@@ -31,10 +31,7 @@ fn neighbour(snap: &Snapshot, next: bool) -> Option<(usize, &str)> {
 }
 
 fn slot_index(slots: &[Arc<Instance>], instance: &Instance) -> Option<usize> {
-	slots
-		.iter()
-		.filter(|s| s.device_id == instance.device_id)
-		.position(|s| s.instance_id == instance.instance_id)
+	slots.iter().filter(|s| s.device_id == instance.device_id).position(|s| s.instance_id == instance.instance_id)
 }
 
 /// Desktop names shown in demo mode (`crate::demo`), by position.

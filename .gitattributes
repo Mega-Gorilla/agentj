@@ -1,0 +1,4 @@
+# LF in the repository and in every checkout, whatever core.autocrlf says, so
+# that rustfmt and the scripts see the same files everywhere.
+* text=auto eol=lf
+*.png binary

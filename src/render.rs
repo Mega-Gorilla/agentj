@@ -19,11 +19,7 @@ pub fn svg(background: &str, inner: &str) -> String {
 }
 
 fn escape(s: &str) -> String {
-	s.replace('&', "&amp;")
-		.replace('<', "&lt;")
-		.replace('>', "&gt;")
-		.replace('"', "&quot;")
-		.replace('\'', "&apos;")
+	s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
 /// Approximate rendered width of `s` in em (CJK is about 1em, Latin about half).

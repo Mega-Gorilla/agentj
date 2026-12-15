@@ -109,7 +109,13 @@ pub fn summary(attention: usize, done: usize, working: usize) -> String {
 pub fn jump_option(tool: Tool, on: bool) -> String {
 	let (name, name_colour) = tool_name(tool);
 	let (fill, stroke, mark, label, label_colour) = if on {
-		("#16A34A", "#16A34A", r##"<path d="M58 70 L68 80 L87 59" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>"##, "Jump: on", "#4ADE80")
+		(
+			"#16A34A",
+			"#16A34A",
+			r##"<path d="M58 70 L68 80 L87 59" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>"##,
+			"Jump: on",
+			"#4ADE80",
+		)
 	} else {
 		("none", "#94A3B8", "", "Jump: off", "#94A3B8")
 	};
@@ -148,11 +154,8 @@ pub fn state(state: State, stale: bool, elapsed_ms: u64, since: Option<&str>) ->
 	let (background, label, label_colour) = look(state, stale);
 	let (label, size) = fit(label, 30.0, 14.0);
 	let since = since.map_or_else(String::new, |clock| centered(122.0, 17.0, "#FFFFFF", 400, &format!("since {clock}")));
-	let inner = format!(
-		"{}{}{since}",
-		centered(46.0, size, label_colour, 700, &label),
-		centered(88.0, 26.0, "#FFFFFF", 700, &elapsed(elapsed_ms))
-	);
+	let inner =
+		format!("{}{}{since}", centered(46.0, size, label_colour, 700, &label), centered(88.0, 26.0, "#FFFFFF", 700, &elapsed(elapsed_ms)));
 	svg(background, &inner)
 }
 
@@ -165,11 +168,7 @@ pub fn info(title: &str, value: &str, more: Option<&str>) -> String {
 		let (m, size) = fit(m, 18.0, 12.0);
 		centered(112.0, size, "#CBD5E1", 400, &m)
 	});
-	let inner = format!(
-		"{}{}{more}",
-		centered(30.0, 17.0, "#94A3B8", 700, title),
-		centered(value_y, value_size, "#FFFFFF", 700, &value)
-	);
+	let inner = format!("{}{}{more}", centered(30.0, 17.0, "#94A3B8", 700, title), centered(value_y, value_size, "#FFFFFF", 700, &value));
 	svg("#111827", &inner)
 }
 

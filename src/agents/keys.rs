@@ -149,9 +149,10 @@ impl AgentPage {
 
 	/// Whether a session on a page that way needs the user.
 	fn attention_toward(&self, next: bool, sessions: &[(View, usize)]) -> bool {
-		sessions.iter().zip(&self.page_of).any(|((s, _), page)| {
-			s.state.needs_user() && page.is_some_and(|p| if next { p > self.page } else { p < self.page })
-		})
+		sessions
+			.iter()
+			.zip(&self.page_of)
+			.any(|((s, _), page)| s.state.needs_user() && page.is_some_and(|p| if next { p > self.page } else { p < self.page }))
 	}
 }
 
@@ -787,12 +788,9 @@ pub fn preview() -> Vec<(String, Vec<String>)> {
 	let pages = keys.len();
 	let mut out = Vec::new();
 	for (page, picks) in keys.iter().enumerate() {
-		let mut ai: Vec<String> =
-			picks.iter().map(|pick| pick.map_or_else(crate::render::empty, |i| render::agent(&samples[i]))).collect();
+		let mut ai: Vec<String> = picks.iter().map(|pick| pick.map_or_else(crate::render::empty, |i| render::agent(&samples[i]))).collect();
 		let attention = |next: bool| {
-			samples.iter().zip(&page_of).any(|(s, p)| {
-				s.state.needs_user() && p.is_some_and(|p| if next { p > page } else { p < page })
-			})
+			samples.iter().zip(&page_of).any(|(s, p)| s.state.needs_user() && p.is_some_and(|p| if next { p > page } else { p < page }))
 		};
 		ai.push(crate::render::empty()); // the Starter Pack switch to Default
 		ai.push(render::refresh((page > 0).then_some(2)));

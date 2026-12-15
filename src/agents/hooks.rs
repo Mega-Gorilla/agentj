@@ -75,7 +75,16 @@ fn targets() -> Vec<Target> {
 			arg: "codex",
 			shell: Shell::PowerShell,
 			file: codex_home.join("hooks.json"),
-			events: &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"],
+			events: &[
+				"SessionStart",
+				"UserPromptSubmit",
+				"PreToolUse",
+				"PostToolUse",
+				"PermissionRequest",
+				"Stop",
+				"Interrupt",
+				"SessionEnd",
+			],
 			sync: &["SessionEnd"], // Codex always runs SessionEnd synchronously
 			after: "Approve the hooks in Codex: in the app under Settings > Hooks, in the CLI with /hooks. They do not run until then.",
 		},
@@ -289,7 +298,10 @@ mod tests {
 		assert_eq!(serde_json::to_string(&merged(settings.clone(), None, &[], &[]).unwrap()).unwrap(), text);
 		// ours goes in after what is there
 		let installed = serde_json::to_string(&merged(settings, Some(CMD), &["Stop"], &[]).unwrap()).unwrap();
-		assert!(installed.starts_with(r#"{"zeta":1,"hooks":{"Stop":[{"hooks":[{"command":"z"}]},{"hooks":[{"type":"command""#), "{installed}");
+		assert!(
+			installed.starts_with(r#"{"zeta":1,"hooks":{"Stop":[{"hooks":[{"command":"z"}]},{"hooks":[{"type":"command""#),
+			"{installed}"
+		);
 		assert!(installed.ends_with(r#""Alpha":[{"hooks":[{"command":"a"}]}]},"alpha":2}"#), "{installed}");
 	}
 

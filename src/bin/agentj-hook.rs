@@ -152,7 +152,8 @@ mod tests {
 	fn one_call_hashes_the_same_in_every_event() {
 		let pre = hash(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"gh api x"}}"#);
 		// Codex adds a description to the approval request, and key order may differ
-		let ask = hash(r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"description":"why","command":"gh api x"}}"#);
+		let ask =
+			hash(r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"description":"why","command":"gh api x"}}"#);
 		assert!(pre.is_some());
 		assert_eq!(pre, ask);
 		assert_ne!(pre, hash(r#"{"tool_name":"Bash","tool_input":{"command":"gh api y"}}"#));
