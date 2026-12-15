@@ -512,3 +512,32 @@ fn a_session_remembers_the_window_that_placed_it() {
 	assert!(t.place_by_windows(&[at(5, window("alpha", "D1"))]));
 	assert_eq!(t.sessions[&key(Tool::Claude, "a")].window, Some(5));
 }
+
+#[test]
+fn what_came_while_the_saved_sessions_could_not_be_read_is_done_again_on_them() {
+	// saved last time: the session, with its name and desktop
+	let mut saved = Session::new(Tool::Codex, S, 1_000);
+	saved.name = Some("saved".to_owned());
+	saved.desktop = Some("D2".to_owned());
+	let saved = HashMap::from([(key(Tool::Codex, S), saved)]);
+	// the file could not be read at the start: the same session starts again,
+	// another one comes, and is hidden by hand
+	let mut tracker = Tracker::default();
+	let mut pending = Vec::new();
+	let mut other = ev("SessionStart", 5_000);
+	other.session_id = "o".to_owned();
+	for event in [ev("SessionStart", 5_000), ev("UserPromptSubmit", 6_000), other] {
+		pending.push(Pending::Event { tool: Tool::Codex, event: Box::new(event.clone()), recent: Vec::new() });
+		tracker.apply(Tool::Codex, event, &[], false);
+	}
+	pending.push(Pending::Hide { id: key(Tool::Codex, "o"), at: 7_000 });
+	tracker.hide(&key(Tool::Codex, "o"), 7_000);
+	assert_eq!(tracker.sessions[&key(Tool::Codex, S)].name, None);
+
+	tracker.replay(saved, pending, false);
+	let s = &tracker.sessions[&key(Tool::Codex, S)];
+	assert_eq!((s.name.as_deref(), s.desktop.as_deref()), (Some("saved"), Some("D2")));
+	assert_eq!(s.state, State::Working);
+	assert!(tracker.sessions[&key(Tool::Codex, "o")].ended.is_some());
+	assert_eq!(tracker.sessions.len(), 2);
+}

@@ -31,6 +31,13 @@ pub fn key(tool: Tool, session_id: &str) -> String {
 	format!("{tool:?}:{session_id}")
 }
 
+/// What changed the sessions while those saved earlier could not be read
+/// (`store`), kept to be done again on them once they can be.
+pub enum Pending {
+	Event { tool: Tool, event: Box<Event>, recent: Vec<WindowInfo> },
+	Hide { id: String, at: u64 },
+}
+
 #[derive(Default)]
 pub struct Tracker {
 	/// Live sessions, and ended ones kept for a while (`Session::ended`).
@@ -154,6 +161,24 @@ impl Tracker {
 				}
 			})
 			.collect()
+	}
+
+	/// Start again from the sessions saved earlier, which could not be read
+	/// until now, and do again on them what happened meanwhile, in order: a
+	/// session that came back keeps what was saved about it (its name, its
+	/// desktop), as it would have if they had been read at the start.
+	pub fn replay(&mut self, saved: HashMap<String, Session>, pending: Vec<Pending>, codex_auto_review: bool) {
+		self.sessions = saved;
+		for change in pending {
+			match change {
+				Pending::Event { tool, event, recent } => {
+					self.apply(tool, *event, &recent, codex_auto_review);
+				}
+				Pending::Hide { id, at } => {
+					self.hide(&id, at);
+				}
+			}
+		}
 	}
 
 	/// Take a session off the deck by hand, as the refresh key does with one

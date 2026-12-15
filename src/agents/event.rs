@@ -75,7 +75,7 @@ impl From<String> for Hook {
 	}
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Event {
 	#[serde(rename = "hook_event_name")]
 	pub hook: Hook,
@@ -100,7 +100,7 @@ pub struct Event {
 	pub ts: u64,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct BackgroundTask {
 	#[serde(default, rename = "type")]
 	pub kind: String,

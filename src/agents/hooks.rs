@@ -209,7 +209,10 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 	}
 	let mut json = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;
 	json.push('\n');
-	paths::write_atomic(file, json.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+	// The user's own file: written in place, as it always was, so that it stays
+	// the same file, with all it carries (access rights, encryption, data
+	// streams, owner, links). The backup above is there if the write fails.
+	std::fs::write(file, json).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
 	let what = format!("{} ({})", if command.is_some() { "hooks installed" } else { "hooks removed" }, file.display());
 	Ok(Done { what, changed: true })
 }

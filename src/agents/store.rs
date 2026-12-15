@@ -2,7 +2,6 @@
 //! desktops and states survive a restart of OpenDeck.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
@@ -19,72 +18,73 @@ fn store() -> std::sync::MutexGuard<'static, Store> {
 /// The sessions saved last time, brought up to date (see `migrate`); none
 /// while the file is there but cannot be read (see `Store`).
 pub fn load(now: u64) -> HashMap<String, Session> {
-	store().load(now)
+	store().read(now).unwrap_or_default()
 }
 
-/// Save the sessions. Returns whether sessions saved earlier, which could not
-/// be read until now, were added to them.
-pub fn save(sessions: &mut HashMap<String, Session>, now: u64) -> bool {
-	store().save(sessions, now)
-}
-
-/// Whether the file is there but could not be read so far: `save` reads it
-/// again first.
+/// Whether the file is there but could not be read so far.
 pub fn unread() -> bool {
 	!store().read
 }
 
+/// The sessions saved last time, if they could not be read so far and can
+/// be now; then the caller starts again from them (`Tracker::replay`).
+pub fn recover(now: u64) -> Option<HashMap<String, Session>> {
+	let mut store = store();
+	if store.read { None } else { store.read(now) }
+}
+
+/// Save the sessions, unless the file could not be read so far.
+pub fn save(sessions: &HashMap<String, Session>) {
+	store().save(sessions)
+}
+
 /// The session list as kept in its file. When the file is there but cannot
 /// be read or parsed (another program holding it, or writing it, say), it is
-/// not written over: nothing is saved until it can be read, and its sessions
-/// then join those that came meanwhile.
+/// not written over: nothing is saved until it can be read.
 struct Store {
 	path: PathBuf,
 	read: bool,
+	/// Why it could not be read, as last told in the log.
+	told: Option<String>,
 }
 
 impl Store {
 	fn new(path: PathBuf) -> Self {
-		Store { path, read: false }
+		Store { path, read: false, told: None }
 	}
 
-	/// What is in the file, brought up to date; None, logged, if it cannot be
-	/// read.
+	/// What is in the file, brought up to date; None if it cannot be read,
+	/// logged once for each reason.
 	fn read(&mut self, now: u64) -> Option<HashMap<String, Session>> {
 		match paths::load_json(&self.path) {
 			Ok(saved) => {
+				if self.told.take().is_some() {
+					log::info!("{} can be read again", self.path.display());
+				}
 				self.read = true;
 				Some(migrate(saved.unwrap_or_default(), now))
 			}
 			Err(e) => {
-				log::warn!(
-					"cannot read {} ({e}): the sessions are not saved until it can be (remove it to start afresh)",
-					self.path.display()
-				);
+				let why = e.to_string();
+				if self.told.as_deref() != Some(&why) {
+					log::warn!(
+						"cannot read {} ({why}): the sessions are not saved until it can be (remove it to start afresh)",
+						self.path.display()
+					);
+					self.told = Some(why);
+				}
 				None
 			}
 		}
 	}
 
-	fn load(&mut self, now: u64) -> HashMap<String, Session> {
-		self.read(now).unwrap_or_default()
-	}
-
-	fn save(&mut self, sessions: &mut HashMap<String, Session>, now: u64) -> bool {
-		let mut added = false;
+	fn save(&mut self, sessions: &HashMap<String, Session>) {
 		if !self.read {
-			let Some(saved) = self.read(now) else { return false };
-			for (key, session) in saved {
-				if let Entry::Vacant(e) = sessions.entry(key) {
-					e.insert(session);
-					added = true;
-				}
-			}
+			return;
 		}
 		if let Err(e) = paths::write_json(&self.path, sessions) {
 			log::warn!("could not save the sessions: {e}");
 		}
-		added
 	}
 }
 
@@ -148,27 +148,21 @@ mod tests {
 		paths::write_json(&path, &earlier).unwrap();
 
 		let mut store = Store::new(path.clone());
-		let mut sessions = {
+		{
 			// held open by another program when the plugin starts
 			let _held = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-			let mut sessions = store.load(2);
-			assert!(sessions.is_empty());
-			// a session comes in meanwhile: kept, but not saved over the file
-			sessions.insert("Codex:new".to_owned(), Session::new(Tool::Codex, "new", 2));
-			assert!(!store.save(&mut sessions, 2));
-			sessions
-		};
+			assert!(store.read(2).is_none());
+			// a session comes in meanwhile: not saved over the file
+			let came = HashMap::from([("Codex:new".to_owned(), Session::new(Tool::Codex, "new", 2))]);
+			store.save(&came);
+			assert!(!store.read);
+		}
 		assert!(std::fs::read_to_string(&path).unwrap().contains("Claude:earlier"));
-		// once it can be read, both are kept and saved
-		assert!(store.save(&mut sessions, 3));
-		let back: HashMap<String, Session> = paths::load_json(&path).unwrap().unwrap();
-		assert_eq!(back.len(), 2);
+		// once it can be read, it is, and saving goes on
+		let back = store.read(3).unwrap();
 		assert_eq!(back["Claude:earlier"].name.as_deref(), Some("saved"));
-		assert!(back.contains_key("Codex:new"));
-		// read since: later saves just save
-		sessions.remove("Codex:new");
-		assert!(!store.save(&mut sessions, 4));
-		assert_eq!(paths::load_json::<HashMap<String, Session>>(&path).unwrap().unwrap().len(), 1);
+		store.save(&HashMap::new());
+		assert_eq!(paths::load_json::<HashMap<String, Session>>(&path).unwrap().unwrap().len(), 0);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }

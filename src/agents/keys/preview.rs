@@ -71,8 +71,8 @@ mod tests {
 		for (title, keys) in &screens[..2] {
 			assert_eq!(keys[13], render::summary(2, 2, 4), "{title}");
 		}
-		// on the settings screen, ▶ still goes to page 2 of 2, as on the deck
-		let next = &screens[2].1[14];
-		assert!([true, false].iter().any(|&attention| *next == render::page_arrow(true, Some((1, 2)), attention)), "{}", screens[2].0);
+		// on the settings screen, ▶ still goes to page 2 of 2, as on the deck;
+		// nothing there needs the user, so it is not lit
+		assert_eq!(screens[2].1[14], render::page_arrow(true, Some((1, 2)), false), "{}", screens[2].0);
 	}
 }

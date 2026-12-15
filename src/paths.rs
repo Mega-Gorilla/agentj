@@ -4,8 +4,9 @@
 //! AgentJ's data is not kept next to the exe, because OpenDeck replaces the
 //! whole plugin folder when the plugin is updated.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -69,28 +70,53 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<(
 
 /// Write a file so that it is either all old or all new, even if the program
 /// stops halfway: into a new file next to it first, which then takes its
-/// place in one step (`rename`). A file that is there already keeps its
-/// access rights: the new one gets them before anything is written to it. A
-/// link is followed, and the file it points to is the one written.
+/// place in one step (`rename`). For AgentJ's own files: a file of the user's
+/// is written in place (see `hooks`).
+///
+/// A file that is there already keeps its access rights: the new file gets
+/// them before anything is written to it, and nobody else can open it until
+/// then. What else a file can carry, a new one would not keep, so a file
+/// that has it is not written: data streams of its own, and encryption (EFS)
+/// that a new file in its folder would not get. A link is followed, and the
+/// file it points to is the one written.
 ///
 /// On failure the file is as it was, and the new file is removed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 	let path = &followed(path)?;
+	let original = match std::fs::metadata(path) {
+		Ok(meta) => Some(meta),
+		Err(e) if e.kind() == ErrorKind::NotFound => None,
+		Err(e) => return Err(e),
+	};
+	if original.is_some() && crate::win::file::has_other_streams(path)? {
+		return Err(io::Error::new(ErrorKind::Unsupported, "it has data streams of its own, which a new file would not keep"));
+	}
 	let (temp, file) = create_temp(path)?;
-	let written = fill(path, &temp, file, bytes).and_then(|()| std::fs::rename(&temp, path));
+	let written = fill(path, original.as_ref(), file, bytes).and_then(|()| std::fs::rename(&temp, path));
 	if written.is_err() {
 		let _ = std::fs::remove_file(&temp);
 	}
 	written
 }
 
-/// The new file `temp` for `path`: its access rights, then its content.
-fn fill(path: &Path, temp: &Path, mut file: File, bytes: &[u8]) -> io::Result<()> {
-	if path.try_exists()? {
-		crate::win::file::copy_access(path, temp)?;
+/// The new file for `path`, as made by `create_temp`: the access rights and
+/// encryption of what is there, then the content.
+fn fill(path: &Path, original: Option<&Metadata>, mut file: File, bytes: &[u8]) -> io::Result<()> {
+	if let Some(original) = original {
+		crate::win::file::copy_access(path, &file)?;
+		if !keeps_encryption(original.file_attributes(), file.metadata()?.file_attributes()) {
+			return Err(io::Error::new(ErrorKind::Unsupported, "it is encrypted, and a new file in its folder would not be"));
+		}
 	}
 	file.write_all(bytes)?;
 	file.sync_all()
+}
+
+/// Whether a new file with `new` attributes keeps the encryption of the file
+/// with `old` ones.
+fn keeps_encryption(old: u32, new: u32) -> bool {
+	const ENCRYPTED: u32 = 0x4000; // FILE_ATTRIBUTE_ENCRYPTED
+	old & ENCRYPTED == 0 || new & ENCRYPTED != 0
 }
 
 /// `path`, or the file it points to if it is a link.
@@ -107,13 +133,17 @@ fn followed(path: &Path) -> io::Result<PathBuf> {
 static TEMPS: AtomicU64 = AtomicU64::new(0);
 
 /// A new, empty file next to `path`, under a name no file had: a file that is
-/// there already, of whoever, is never opened.
+/// there already, of whoever, is never opened. Nobody else can open it while
+/// the file returned is open, and it may have its access rights set.
 fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
+	// GENERIC_WRITE, to write it; WRITE_DAC, to set its access rights;
+	// FILE_READ_ATTRIBUTES, to see whether it is encrypted.
+	const ACCESS: u32 = 0x4000_0000 | 0x0004_0000 | 0x0080;
 	let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 	for _ in 0..16 {
 		let n = TEMPS.fetch_add(1, Ordering::Relaxed);
 		let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
-		match OpenOptions::new().write(true).create_new(true).open(&temp) {
+		match OpenOptions::new().write(true).access_mode(ACCESS).share_mode(0).create_new(true).open(&temp) {
 			Ok(file) => return Ok((temp, file)),
 			Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
 			Err(e) => return Err(e),
@@ -280,6 +310,8 @@ mod tests {
 		std::fs::write(&file, "[1]").unwrap();
 		if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
 			// making links takes developer mode or an administrator
+			// (ERROR_PRIVILEGE_NOT_HELD); anything else is a failure
+			assert_eq!(e.raw_os_error(), Some(1314), "{e}");
 			eprintln!("no link made, not tested: {e}");
 			std::fs::remove_dir_all(&dir).unwrap();
 			return;
@@ -292,8 +324,44 @@ mod tests {
 	}
 
 	#[test]
+	fn nobody_else_can_open_the_new_file_while_it_is_made() {
+		let dir = test_folder("exclusive");
+		let (temp, file) = create_temp(&dir.join("x.json")).unwrap();
+		assert!(File::open(&temp).is_err());
+		assert!(OpenOptions::new().write(true).open(&temp).is_err());
+		drop(file);
+		assert!(File::open(&temp).is_ok());
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_file_with_data_streams_of_its_own_is_left_as_it_was() {
+		let dir = test_folder("streams");
+		let file = dir.join("x.json");
+		std::fs::write(&file, "[1]").unwrap();
+		write_json(&file, &vec![2]).unwrap(); // its content alone: written
+		let mut stream = file.clone().into_os_string();
+		stream.push(":note");
+		std::fs::write(&stream, "kept").unwrap();
+		assert_eq!(write_json(&file, &vec![3]).unwrap_err().kind(), ErrorKind::Unsupported);
+		assert_eq!(read(&file), Some(vec![2]));
+		assert_eq!(std::fs::read_to_string(&stream).unwrap(), "kept");
+		assert_eq!(names(&dir), ["x.json"]);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn an_encrypted_file_is_written_only_if_the_new_one_is_encrypted_too() {
+		const ENCRYPTED: u32 = 0x4000;
+		assert!(keeps_encryption(0, 0));
+		assert!(keeps_encryption(0, ENCRYPTED)); // in an encrypted folder
+		assert!(keeps_encryption(ENCRYPTED, ENCRYPTED));
+		assert!(!keeps_encryption(ENCRYPTED, 0));
+		assert!(!keeps_encryption(ENCRYPTED | 0x20, 0x20));
+	}
+
+	#[test]
 	fn a_file_held_open_cannot_be_read_and_says_so() {
-		use std::os::windows::fs::OpenOptionsExt;
 		let dir = test_folder("held");
 		let file = dir.join("x.json");
 		std::fs::write(&file, "[1]").unwrap();
