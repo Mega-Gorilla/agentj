@@ -15,11 +15,11 @@ src/
 ├─ bin/agentj-hook.rs    フックから呼ばれ、イベントをプラグインへ送る小さな exe（protocol を使う）
 ├─ deck.rs          どのキーにも要るもの（画像の送信、並び順、描き直し、アクションの定型 key_action!）
 ├─ render.rs        描画の共通部品
-├─ paths.rs         データとホームの置き場所、JSON の安全な読み書き（新しい一時ファイルに書いてから置き換える。読めないときと、ないときを分ける）
+├─ paths.rs         データとホームの置き場所、JSON の安全な読み書き（元と同じアクセス権の新しい一時ファイルに書いてから、rename で置き換える。読めないときと、ないときを分ける）
 ├─ clock.rs         現在時刻
 ├─ demo.rs          デモモード（スクリーンショット用の架空の表示）と架空のデスクトップ名
 ├─ win/             Windows API の薄い包み（エージェントのことを知らない）
-│  ├─ file.rs       ファイルの置き換え（元のファイルのアクセス権を保つ）
+│  ├─ file.rs       ファイルのアクセス権の写し（保存で置き換えるファイルの権限を保つ）
 │  ├─ window.rs     ウィンドウの一覧、手前のウィンドウ、前面に出す
 │  ├─ input.rs      入力の送信（Win+Ctrl+←/→ での切り替えの予備）
 │  ├─ uia.rs        UI Automation（ウィンドウ内の文書名の読み取り）
@@ -36,13 +36,13 @@ src/
    ├─ tracker.rs    全セッションと規則（I/O なし。テストは tracker/tests.rs）
    ├─ listener.rs   フックを受ける HTTP（解析は純粋な関数）
    ├─ names.rs      セッション名と Codex の設定の読み取り
-   ├─ store.rs      agents.json の保存と読み込み（古い形式の移行）
+   ├─ store.rs      agents.json の保存と読み込み（古い形式の移行。読めない間は上書きせず、読めたら合わせる）
    ├─ windows.rs    エージェントのウィンドウ（どのアプリか、前面に出す窓、ChatGPT のスレッド）
    ├─ front.rs      手前のウィンドウの履歴
    ├─ layout.rs     キーへの並べ方、ページ、集計キーの移動先の決め方
    ├─ render.rs     AI のキーの見た目
    ├─ hooks.rs      フックの導入（--install-hooks / --uninstall-hooks）
-   ├─ prefs.rs      集計キーの設定（prefs.json）
+   ├─ prefs.rs      集計キーの設定（prefs.json。読めない間は既定値を見せ、保存しない）
    └─ keys/         AI のキー
       ├─ mod.rs     キーの状態と描画
       ├─ actions.rs 各キーを押したときの動き

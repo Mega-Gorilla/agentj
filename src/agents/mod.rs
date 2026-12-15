@@ -79,8 +79,8 @@ pub fn subscribe() -> watch::Receiver<u64> {
 }
 
 fn changed() {
+	store::save(&mut tracker().sessions, now_ms());
 	CHANGED.send_modify(|v| *v = v.wrapping_add(1));
-	store::save(&tracker().sessions);
 }
 
 /// Sessions to show on the deck.
@@ -185,7 +185,8 @@ pub async fn maintain() {
 		}
 		any |= tracker.place_by_windows(&windows);
 	}
-	if any {
+	// sessions saved earlier, which could not be read so far, may be read now
+	if any || store::unread() {
 		changed();
 	}
 }

@@ -47,30 +47,17 @@ pub fn codex_home() -> PathBuf {
 	std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
 }
 
-/// A JSON file read into `T`: None when it is missing or does not parse (the
-/// latter logged), an error when it is there and cannot be read now, as when
-/// another program holds it open.
+/// A JSON file read into `T`, or None when there is no such file. An error
+/// when it is there but cannot be read or does not parse (now: another
+/// program may be holding it, or writing it): the caller must not take that
+/// for a missing file, or it writes over what is in it.
 pub fn load_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 	let bytes = match std::fs::read(path) {
 		Ok(bytes) => bytes,
 		Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
 		Err(e) => return Err(e),
 	};
-	match serde_json::from_slice(&bytes) {
-		Ok(value) => Ok(Some(value)),
-		Err(e) => {
-			log::warn!("{} does not parse, not used: {e}", path.display());
-			Ok(None)
-		}
-	}
-}
-
-/// `load_json`, with a file that cannot be read taken as missing (logged).
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-	load_json(path).unwrap_or_else(|e| {
-		log::warn!("cannot read {}: {e}", path.display());
-		None
-	})
+	serde_json::from_slice(&bytes).map(Some).map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("does not parse: {e}")))
 }
 
 /// Write `value` to a JSON file (pretty, with a final newline), atomically.
@@ -81,31 +68,39 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<(
 }
 
 /// Write a file so that it is either all old or all new, even if the program
-/// stops halfway: into a new file next to it first, then put that in its
-/// place. A file that is there already keeps its access rights and attributes
-/// (`win::file::replace`).
+/// stops halfway: into a new file next to it first, which then takes its
+/// place in one step (`rename`). A file that is there already keeps its
+/// access rights: the new one gets them before anything is written to it. A
+/// link is followed, and the file it points to is the one written.
+///
+/// On failure the file is as it was, and the new file is removed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-	let (temp, mut file) = create_temp(path)?;
-	let written = file.write_all(bytes).and_then(|()| file.sync_all());
-	drop(file);
-	let placed = written.and_then(|()| put_in_place(&temp, path));
-	// Only while the file is still there: a failed replacement can leave the
-	// new content under the temporary name alone.
-	if placed.is_err() && path.exists() {
+	let path = &followed(path)?;
+	let (temp, file) = create_temp(path)?;
+	let written = fill(path, &temp, file, bytes).and_then(|()| std::fs::rename(&temp, path));
+	if written.is_err() {
 		let _ = std::fs::remove_file(&temp);
 	}
-	placed
+	written
 }
 
-/// Put `temp` where `path` is, or would be.
-fn put_in_place(temp: &Path, path: &Path) -> io::Result<()> {
-	if !path.exists() {
-		return std::fs::rename(temp, path);
+/// The new file `temp` for `path`: its access rights, then its content.
+fn fill(path: &Path, temp: &Path, mut file: File, bytes: &[u8]) -> io::Result<()> {
+	if path.try_exists()? {
+		crate::win::file::copy_access(path, temp)?;
 	}
-	crate::win::file::replace(path, temp).or_else(|e| {
-		// The replacement got as far as taking the old file away.
-		if !path.exists() && temp.exists() { std::fs::rename(temp, path) } else { Err(e) }
-	})
+	file.write_all(bytes)?;
+	file.sync_all()
+}
+
+/// `path`, or the file it points to if it is a link.
+fn followed(path: &Path) -> io::Result<PathBuf> {
+	match std::fs::symlink_metadata(path) {
+		Ok(meta) if meta.is_symlink() => std::fs::canonicalize(path),
+		Ok(_) => Ok(path.to_owned()),
+		Err(e) if e.kind() == ErrorKind::NotFound => Ok(path.to_owned()),
+		Err(e) => Err(e),
+	}
 }
 
 /// Temporary files made by this process so far, for their names.
@@ -127,17 +122,25 @@ fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
 	Err(io::Error::new(ErrorKind::AlreadyExists, format!("no free name for a temporary file next to {}", path.display())))
 }
 
+/// A new, empty folder for one test, made by it: a folder that is there
+/// already is never used, so removing this one afterwards removes nothing else.
+#[cfg(test)]
+pub fn test_folder(test: &str) -> PathBuf {
+	static FOLDERS: AtomicU64 = AtomicU64::new(0);
+	loop {
+		let n = FOLDERS.fetch_add(1, Ordering::Relaxed);
+		let dir = std::env::temp_dir().join(format!("agentj-test-{test}-{}-{n}", std::process::id()));
+		match std::fs::create_dir(&dir) {
+			Ok(()) => return dir,
+			Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+			Err(e) => panic!("cannot make {}: {e}", dir.display()),
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
-
-	/// A new empty folder for one test.
-	fn folder(test: &str) -> PathBuf {
-		let dir = std::env::temp_dir().join(format!("agentj-paths-{test}-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
-		dir
-	}
 
 	fn names(dir: &Path) -> Vec<String> {
 		let mut names: Vec<String> =
@@ -146,23 +149,43 @@ mod tests {
 		names
 	}
 
+	fn read(path: &Path) -> Option<Vec<i32>> {
+		load_json(path).unwrap()
+	}
+
+	/// What `icacls` says about the access rights of `file`, after doing `args`.
+	fn icacls(file: &Path, args: &[&str]) -> String {
+		let out = std::process::Command::new("icacls").arg(file).args(args).output().unwrap();
+		assert!(out.status.success(), "icacls {args:?}: {}", String::from_utf8_lossy(&out.stdout));
+		String::from_utf8_lossy(&out.stdout).into_owned()
+	}
+
 	#[test]
 	fn json_written_is_read_back_and_replaces_what_was_there() {
-		let dir = folder("json");
+		let dir = test_folder("json");
 		let file = dir.join("x.json");
 		write_json(&file, &vec![1, 2]).unwrap();
 		write_json(&file, &vec![3]).unwrap();
-		assert_eq!(read_json::<Vec<i32>>(&file), Some(vec![3]));
+		assert_eq!(read(&file), Some(vec![3]));
 		assert_eq!(names(&dir), ["x.json"]); // no temporary file left
-		std::fs::write(&file, "{ not json").unwrap();
-		assert_eq!(read_json::<Vec<i32>>(&file), None);
-		assert_eq!(read_json::<Vec<i32>>(&dir.join("missing.json")), None);
+		assert_eq!(read(&dir.join("missing.json")), None);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_file_that_does_not_parse_is_not_taken_for_a_missing_one() {
+		let dir = test_folder("parse");
+		let file = dir.join("x.json");
+		for text in ["{ not json", "", "[1, 2"] {
+			std::fs::write(&file, text).unwrap();
+			assert_eq!(load_json::<Vec<i32>>(&file).unwrap_err().kind(), ErrorKind::InvalidData, "{text:?}");
+		}
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]
 	fn a_file_that_is_there_already_is_never_written_over() {
-		let dir = folder("others");
+		let dir = test_folder("others");
 		let file = dir.join("x.json");
 		let theirs = dir.join("x.json.tmp");
 		std::fs::write(&theirs, "someone else's").unwrap();
@@ -174,8 +197,9 @@ mod tests {
 
 	#[test]
 	fn a_failed_write_leaves_what_was_there_and_no_temporary_file() {
-		let dir = folder("fail");
-		// a folder where the file would go: it cannot be replaced
+		let dir = test_folder("fail");
+		// a folder where the file would go: the new file is written, but
+		// cannot take its place
 		let file = dir.join("x.json");
 		std::fs::create_dir(&file).unwrap();
 		assert!(write_json(&file, &1).is_err());
@@ -189,38 +213,76 @@ mod tests {
 
 	#[test]
 	fn a_file_keeps_its_own_access_rights() {
-		let dir = folder("rights");
+		let dir = test_folder("rights");
+		let file = dir.join("x.json");
+		// as made: only what it takes from the folder
+		std::fs::write(&file, "[1]").unwrap();
+		let before = icacls(&file, &[]);
+		write_json(&file, &vec![2]).unwrap();
+		assert_eq!(icacls(&file, &[]), before);
+		// a rule of its own on top of those (Users may read)
+		icacls(&file, &["/grant", "*S-1-5-32-545:(R)"]);
+		let before = icacls(&file, &[]);
+		write_json(&file, &vec![3]).unwrap();
+		assert_eq!(icacls(&file, &[]), before);
+		// only rules of its own, none taken from the folder (marked (I))
+		icacls(&file, &["/inheritance:d"]);
+		let before = icacls(&file, &[]);
+		assert!(!before.contains("(I)"), "{before}");
+		write_json(&file, &vec![4]).unwrap();
+		assert_eq!(icacls(&file, &[]), before);
+		assert_eq!(read(&file), Some(vec![4]));
+		assert_eq!(names(&dir), ["x.json"]);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_file_whose_access_rights_cannot_be_read_is_left_as_it_was() {
+		let dir = test_folder("unreadable-rights");
 		let file = dir.join("x.json");
 		std::fs::write(&file, "[1]").unwrap();
-		let icacls = |args: &[&str]| {
-			let out = std::process::Command::new("icacls").arg(&file).args(args).output().unwrap();
-			assert!(out.status.success(), "icacls {args:?}");
-			String::from_utf8_lossy(&out.stdout).into_owned()
-		};
-		// rights of its own, not taken from the folder: none marked (I)
-		icacls(&["/inheritance:d"]);
-		let own = icacls(&[]);
-		assert!(!own.contains("(I)"), "{own}");
-		write_json(&file, &vec![2]).unwrap();
-		assert_eq!(icacls(&[]), own);
-		assert_eq!(read_json::<Vec<i32>>(&file), Some(vec![2]));
+		// nobody, its owner included (OWNER RIGHTS), may read its rights
+		icacls(&file, &["/deny", "*S-1-3-4:(RC)"]);
+		assert!(write_json(&file, &vec![2]).is_err());
+		assert_eq!(names(&dir), ["x.json"]);
+		// reading it, or changing its rights back, takes that right too: its
+		// size, as the folder lists it, shows it is still "[1]"
+		let listed = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+		assert_eq!(listed.metadata().unwrap().len(), 3);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_link_stays_a_link_and_its_file_is_written() {
+		let dir = test_folder("link");
+		let file = dir.join("real.json");
+		let link = dir.join("link.json");
+		std::fs::write(&file, "[1]").unwrap();
+		if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
+			// making links takes developer mode or an administrator
+			eprintln!("no link made, not tested: {e}");
+			std::fs::remove_dir_all(&dir).unwrap();
+			return;
+		}
+		write_json(&link, &vec![2]).unwrap();
+		assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+		assert_eq!(read(&file), Some(vec![2]));
+		assert_eq!(names(&dir), ["link.json", "real.json"]);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]
 	fn a_file_held_open_cannot_be_read_and_says_so() {
 		use std::os::windows::fs::OpenOptionsExt;
-		let dir = folder("held");
+		let dir = test_folder("held");
 		let file = dir.join("x.json");
 		std::fs::write(&file, "[1]").unwrap();
 		{
 			// no sharing: nobody else can open it meanwhile
 			let _held = OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
 			assert!(load_json::<Vec<i32>>(&file).is_err());
-			assert_eq!(read_json::<Vec<i32>>(&file), None);
 		}
-		assert_eq!(load_json::<Vec<i32>>(&file).unwrap(), Some(vec![1]));
-		assert_eq!(load_json::<Vec<i32>>(&dir.join("missing.json")).unwrap(), None);
+		assert_eq!(read(&file), Some(vec![1]));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }

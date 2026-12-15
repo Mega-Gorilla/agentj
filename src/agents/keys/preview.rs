@@ -62,4 +62,17 @@ mod tests {
 		assert_eq!(screens.len(), 4); // two pages, settings, detail
 		assert!(screens.iter().all(|(_, keys)| keys.len() == 15));
 	}
+
+	#[test]
+	fn the_keys_the_old_preview_drew_by_hand_are_drawn_as_on_the_deck() {
+		use crate::agents::render;
+		let screens = super::preview();
+		// the summary key counts the samples: 2 waiting, 2 done, 4 at work
+		for (title, keys) in &screens[..2] {
+			assert_eq!(keys[13], render::summary(2, 2, 4), "{title}");
+		}
+		// on the settings screen, ▶ still goes to page 2 of 2, as on the deck
+		let next = &screens[2].1[14];
+		assert!([true, false].iter().any(|&attention| *next == render::page_arrow(true, Some((1, 2)), attention)), "{}", screens[2].0);
+	}
 }

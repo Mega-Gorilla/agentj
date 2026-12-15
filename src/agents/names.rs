@@ -89,7 +89,8 @@ mod tests {
 
 	#[test]
 	fn a_title_far_from_the_end_of_the_transcript_is_found() {
-		let path = std::env::temp_dir().join(format!("agentj-title-test-{}.jsonl", std::process::id()));
+		let dir = crate::paths::test_folder("title");
+		let path = dir.join("transcript.jsonl");
 		let filler = format!("{{\"type\":\"user\",\"text\":\"{}\"}}\n", "x".repeat(64 * 1024));
 		let mut text = String::from("{\"type\":\"custom-title\",\"customTitle\":\"First\",\"sessionId\":\"s\"}\n");
 		for _ in 0..40 {
@@ -112,7 +113,7 @@ mod tests {
 		// a file replaced by a shorter one is read again from the start
 		std::fs::write(&path, "{\"type\":\"custom-title\",\"customTitle\":\"Third\"}\n").unwrap();
 		assert_eq!(claude_title(&path, next).0.as_deref(), Some("Third"));
-		let _ = std::fs::remove_file(&path);
+		std::fs::remove_dir_all(&dir).unwrap();
 		assert_eq!(claude_title(&path, 7), (None, 7));
 	}
 

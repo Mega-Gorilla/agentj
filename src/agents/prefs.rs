@@ -44,8 +44,8 @@ impl Prefs {
 static PREFS: LazyLock<Mutex<Saved>> = LazyLock::new(|| Mutex::new(Saved::new(crate::paths::data_file("prefs.json"))));
 
 /// The settings as kept in their file. Read on first use, and again later if
-/// the file was there but could not be read then (another program holding it,
-/// say): until it is read, the defaults are shown and nothing is saved, so
+/// the file was there but could not be read or parsed then (another program
+/// holding it, or writing it, say): until it is read, the defaults are shown and nothing is saved, so
 /// the settings in the file are never written over with them.
 struct Saved {
 	path: PathBuf,
@@ -122,11 +122,11 @@ mod tests {
 	fn settings_that_cannot_be_read_yet_are_not_written_over() {
 		use std::fs::OpenOptions;
 		use std::os::windows::fs::OpenOptionsExt;
-		let dir = std::env::temp_dir().join(format!("agentj-prefs-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
+		let dir = crate::paths::test_folder("prefs");
 		let path = dir.join("prefs.json");
-		std::fs::write(&path, r#"{ "jump_claude": false, "jump_codex": true }"#).unwrap();
+		let read = |path: &std::path::Path| crate::paths::load_json::<Prefs>(path).unwrap();
+		let saved_text = r#"{ "jump_claude": false, "jump_codex": true }"#;
+		std::fs::write(&path, saved_text).unwrap();
 		let mut saved = Saved::new(path.clone());
 		{
 			// held open by another program: defaults shown, nothing changed
@@ -134,16 +134,22 @@ mod tests {
 			assert_eq!(saved.get(), Prefs::default());
 			assert_eq!(saved.toggle_jump(Tool::Codex), Prefs::default());
 		}
+		// caught half written by another program: the same
+		std::fs::write(&path, r#"{ "jump_claude": fal"#).unwrap();
+		assert_eq!(saved.get(), Prefs::default());
+		assert_eq!(saved.toggle_jump(Tool::Codex), Prefs::default());
+		assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{ "jump_claude": fal"#);
 		// once it can be read, it is, and the change keeps what was saved
+		std::fs::write(&path, saved_text).unwrap();
 		assert!(!saved.get().jump_claude);
 		let prefs = saved.toggle_jump(Tool::Codex);
 		assert!(!prefs.jump_claude && !prefs.jump_codex);
-		assert_eq!(crate::paths::read_json::<Prefs>(&path), Some(prefs));
+		assert_eq!(read(&path), Some(prefs));
 		// a file that is not there is the defaults, and is made on a change
 		let mut fresh = Saved::new(dir.join("missing.json"));
 		assert_eq!(fresh.get(), Prefs::default());
 		fresh.toggle_jump(Tool::Claude);
-		assert_eq!(crate::paths::read_json::<Prefs>(&dir.join("missing.json")).map(|p| p.jump_claude), Some(false));
+		assert_eq!(read(&dir.join("missing.json")).map(|p| p.jump_claude), Some(false));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }
