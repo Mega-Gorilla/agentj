@@ -21,6 +21,15 @@ impl Page {
 		Page { size, page: wanted.min(pages - 1), pages }
 	}
 
+	/// The page a device shows: the one turned to by hand, or else the page
+	/// of the `current` desktop. A device without page keys (`paged` false,
+	/// as in the old layout) cannot turn its page, so it always shows the
+	/// first one: its keys stay on the same desktops, as before pages.
+	pub fn shown(size: usize, count: usize, current: usize, turned: Option<usize>, paged: bool) -> Self {
+		let wanted = if paged { turned.unwrap_or(Self::of(size, current)) } else { 0 };
+		Self::new(size, count, wanted)
+	}
+
 	/// The page that shows desktop `index`.
 	pub fn of(size: usize, index: usize) -> usize {
 		index.checked_div(size).unwrap_or(0)
@@ -67,6 +76,22 @@ mod tests {
 		assert_eq!((page.desktop(0), page.desktop(2)), (5, 7));
 		assert_eq!(Page::of(5, 7), 1);
 		assert_eq!(Page::of(0, 7), 0);
+	}
+
+	#[test]
+	fn a_device_with_page_keys_follows_the_current_desktop() {
+		assert_eq!(Page::shown(5, 12, 7, None, true).page, 1);
+		// a page turned by hand stays
+		assert_eq!(Page::shown(5, 12, 7, Some(2), true).page, 2);
+	}
+
+	#[test]
+	fn the_old_layout_keeps_its_keys_on_the_same_desktops() {
+		// ten Desktop keys and no page keys, on desktop 11 of 11: the keys
+		// still go to desktops 1 to 10, as before pages
+		let page = Page::shown(10, 11, 10, None, false);
+		assert_eq!(page.page, 0);
+		assert_eq!((page.desktop(0), page.desktop(9)), (0, 9));
 	}
 
 	#[test]

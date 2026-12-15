@@ -74,11 +74,13 @@ fn paging() -> std::sync::MutexGuard<'static, Paging> {
 	PAGING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Every device's Desktop keys and Desktop Agents keys, in reading order.
+/// Every device's Desktop keys and Desktop Agents keys, in reading order,
+/// and whether it has a key that turns their page.
 #[derive(Default)]
 struct DeviceKeys {
 	slots: Vec<Arc<Instance>>,
 	agents: Vec<Arc<Instance>>,
+	paged: bool,
 }
 
 impl DeviceKeys {
@@ -97,13 +99,18 @@ async fn device_keys() -> HashMap<String, DeviceKeys> {
 	for key in ordered(AGENTS).await {
 		devices.entry(key.device_id.clone()).or_default().agents.push(key);
 	}
+	for uuid in [PAGE_PREV, PAGE_NEXT] {
+		for key in visible_instances(uuid).await {
+			devices.entry(key.device_id.clone()).or_default().paged = true;
+		}
+	}
 	devices
 }
 
-/// The page `device` shows, with `size` desktops a page.
-fn page_on(device: &str, size: usize, snap: &Snapshot) -> Page {
-	let wanted = paging().turned.get(device).copied().unwrap_or(Page::of(size, snap.current));
-	Page::new(size, snap.count(), wanted)
+/// The page `device` shows (`Page::shown`).
+fn page_on(device: &str, keys: &DeviceKeys, snap: &Snapshot) -> Page {
+	let turned = paging().turned.get(device).copied();
+	Page::shown(keys.page_size(), snap.count(), snap.current, turned, keys.paged)
 }
 
 /// The page shown on `instance`'s device, and the position of `instance`
@@ -113,7 +120,7 @@ async fn place(instance: &Instance, uuid: ActionUuid, snap: &Snapshot) -> (Page,
 	let Some(keys) = devices.get(&instance.device_id) else { return (Page::new(0, snap.count(), 0), None) };
 	let own = if uuid == SLOT { &keys.slots } else { &keys.agents };
 	let k = own.iter().position(|s| s.instance_id == instance.instance_id);
-	(page_on(&instance.device_id, keys.page_size(), snap), k)
+	(page_on(&instance.device_id, keys, snap), k)
 }
 
 fn neighbour(snap: &Snapshot, next: bool) -> Option<(usize, &str)> {
@@ -156,7 +163,7 @@ pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 	let devices = device_keys().await;
 	let mut pages: HashMap<&str, Page> = HashMap::new();
 	for (id, keys) in &devices {
-		let page = page_on(id, keys.page_size(), snap);
+		let page = page_on(id, keys, snap);
 		pages.insert(id, page);
 		for (k, slot) in keys.slots.iter().enumerate() {
 			send(slot, slot_face(snap, page.desktop(k), occupants)).await;
@@ -284,9 +291,10 @@ key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		let snap = get().snapshot();
-		let size = device_keys().await.get(&instance.device_id).map_or(0, DeviceKeys::page_size);
-		let page = page_on(&instance.device_id, size, &snap);
-		if size > 0
+		let devices = device_keys().await;
+		let Some(keys) = devices.get(&instance.device_id) else { return Ok(()) };
+		let page = page_on(&instance.device_id, keys, &snap);
+		if keys.page_size() > 0
 			&& let Some(to) = page.step(NEXT_DIR)
 		{
 			log::info!("desktop page {} / {}", to + 1, page.pages);
