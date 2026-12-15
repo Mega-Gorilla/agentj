@@ -133,7 +133,8 @@ pub async fn redraw(resend: bool) {
 	let demo = crate::demo::on();
 	let real = crate::desktops::get().snapshot();
 	let snap = if demo { crate::demo::snapshot(&real) } else { real };
-	let occupants = crate::agents::keys::occupants(&snap, demo);
+	let shown = crate::agents::keys::shown(&snap, demo);
+	let occupants = crate::agents::keys::occupants(&shown, snap.count());
 	crate::desktops::keys::draw(&snap, &occupants).await;
-	crate::agents::keys::draw(&snap, demo).await;
+	crate::agents::keys::draw(&snap, &shown).await;
 }

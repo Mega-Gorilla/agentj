@@ -1,9 +1,10 @@
 //! The desktop keys:
 //! - Desktop (slot): a device's Desktop keys, in reading order (row, then
 //!   column), show a page of desktops, as many as there are keys, each in the
-//!   colour of the agents on it (`Occupants::background`) and under the name
-//!   of the session that colours it (`Occupants::name`); without agents,
-//!   under the desktop's own name. Press to switch to
+//!   colour of the agents on it (`Occupants::background`) and under the
+//!   names of its sessions, up to three, each in its state's colour
+//!   (`Occupants::names`); without agents, under the desktop's own name.
+//!   Press to switch to
 //!   that desktop. Keys beyond the last desktop go dark, so the
 //!   keys follow desktops being added or removed.
 //! - Desktop Agents: the k-th of them shows the sessions on the desktop of the

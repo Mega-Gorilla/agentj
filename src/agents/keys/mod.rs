@@ -128,11 +128,19 @@ fn agent_view_as(snap: &Snapshot, demo: bool) -> Vec<(View, usize)> {
 	list
 }
 
+/// The sessions one redraw shows (`agent_view`), read once so that the AI
+/// keys and the desktop keys are drawn from the same list.
+pub struct Shown(Vec<(View, usize)>);
+
+/// `Shown` for a redraw: the made-up sessions when `demo` is.
+pub fn shown(snap: &Snapshot, demo: bool) -> Shown {
+	Shown(agent_view_as(snap, demo))
+}
+
 /// How the agents on each desktop show on its Desktop and Desktop Agents
-/// keys, by desktop index: `None` where no session is. From the same sessions
-/// as the AI keys; made up when `demo` is.
-pub fn occupants(snap: &Snapshot, demo: bool) -> Vec<Option<Occupants>> {
-	occupants_of(&agent_view_as(snap, demo), snap.count())
+/// keys, by desktop index: `None` where no session is.
+pub fn occupants(shown: &Shown, desktops: usize) -> Vec<Option<Occupants>> {
+	occupants_of(&shown.0, desktops)
 }
 
 fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
@@ -209,11 +217,11 @@ async fn devices(sessions: &[(View, usize)]) -> HashMap<String, Device> {
 		.collect()
 }
 
-/// Draw every visible AI key, from `snap` as the keys show it and with the
-/// made-up sessions when `demo` is (`deck::redraw`).
-pub async fn draw(snap: &Snapshot, demo: bool) {
-	let sessions = agent_view_as(snap, demo);
-	let devices = devices(&sessions).await;
+/// Draw every visible AI key, from `snap` as the keys show it and the
+/// sessions of this redraw (`deck::redraw`).
+pub async fn draw(snap: &Snapshot, shown: &Shown) {
+	let sessions = shown.0.as_slice();
+	let devices = devices(sessions).await;
 	let (settings, detail, swept) = {
 		let mut keys = keys();
 		let now = Instant::now();
@@ -229,7 +237,7 @@ pub async fn draw(snap: &Snapshot, demo: bool) {
 		let swept = keys.swept.filter(|(at, _)| at.elapsed() < SWEPT_SHOWN).map(|(_, removed)| removed);
 		(settings, detail, swept)
 	};
-	let scene = Scene { sessions: &sessions, snap, now: now_ms(), prefs: prefs::get(), swept };
+	let scene = Scene { sessions, snap, now: now_ms(), prefs: prefs::get(), swept };
 	let overlay = |device: &str| match &detail {
 		_ if settings => Overlay::Settings,
 		Some((on, i)) if on == device => Overlay::Detail(*i),

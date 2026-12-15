@@ -58,10 +58,11 @@ pub fn run() -> ExitCode {
 	// the page of the current desktop, as the deck shows it (in demo mode,
 	// under the made-up names, as `deck::redraw` draws it)
 	let demo = crate::demo::on();
-	let shown = if demo { crate::demo::snapshot(&snap) } else { snap.clone() };
+	let live = if demo { crate::demo::snapshot(&snap) } else { snap.clone() };
+	let occupants = agents::keys::occupants(&agents::keys::shown(&live, demo), live.count());
 	let html = format!(
 		r#"<!doctype html><meta charset="utf-8"><title>AgentJ preview</title><style>{STYLE}</style>{}{sample}{grids}"#,
-		grid("Default", &default(&shown, &agents::keys::occupants(&shown, demo), shown.current / 5)),
+		grid("Default", &default(&live, &occupants, live.current / 5)),
 	);
 	let path = std::env::current_dir().unwrap_or_default().join("preview.html");
 	match std::fs::write(&path, html) {
