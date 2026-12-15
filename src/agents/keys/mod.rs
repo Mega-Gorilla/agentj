@@ -40,7 +40,7 @@ mod preview;
 mod screen;
 
 pub use self::actions::register;
-pub use self::preview::{desktops_sample, preview};
+pub use self::preview::{desktops_sample, preview, refresh_sample};
 
 const AGENT: ActionUuid = "io.github.mega-gorilla.agentj.agent";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.agents";

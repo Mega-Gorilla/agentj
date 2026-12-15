@@ -99,11 +99,12 @@ OpenDeck's bundled Starter Pack.
 AI profile                                  Desktop profile
 [Claude] [Claude] [Claude] [Claude] [Claude]    [Desk]   [Desk]   [Desk]   [Desk]   [Desk]
 [Codex]  [Codex]  [Codex]  [Codex]  [Codex]     [Agents] [Agents] [Agents] [Agents] [Agents]
-[→Desk]  [Refresh] [◀]     [Summary] [▶]        [◀]      [n/N]    [▶]      [ ]      [→AI]
+[→Desk]  [Refresh] [◀]     [Summary] [▶]        [→AI]    [n/N]    [◀]      [Refresh] [▶]
 ```
 
 Each column of the AI rows is one virtual desktop: a desktop's Claude Code session sits above its Codex session.
-In the Desktop profile too, each column is one desktop: its key, and its sessions under it.
+In the Desktop profile too, each column is one desktop: its key, and its sessions under it. Its ◀ ▶ (pages of
+desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last

@@ -54,6 +54,12 @@ pub fn preview() -> Vec<(String, Vec<String>)> {
 	out
 }
 
+/// The AI Refresh key as it usually looks, for the Desktop profile's preview,
+/// which has one too.
+pub fn refresh_sample() -> String {
+	crate::agents::render::refresh(None)
+}
+
 /// Made-up desktops for `desktops_sample`, beyond the demo ones: a long
 /// Japanese name, two more, and one never renamed with no agent on it.
 const MORE_DESKTOPS: [&str; 4] = ["とても長い日本語のデスクトップの名前", "build", "notes", ""];
@@ -89,6 +95,7 @@ mod tests {
 	fn the_desktop_preview_fills_the_layout_and_shows_each_kind_of_desktop() {
 		let (snap, occupants) = super::desktops_sample();
 		let pages: Vec<_> = (0..2).map(|page| crate::desktops::keys::preview(&snap, &occupants, page)).collect();
+		// [→AI][n/N][◀][refresh][▶]: ◀ ▶ where the AI profile has them
 		assert!(pages.iter().all(|keys| keys.len() == 15));
 		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
 		// the top row: names, no tiles; desktop 3 is framed
@@ -112,8 +119,11 @@ mod tests {
 		// the arrows: lit toward a page with a session that needs the user,
 		// dark where there is no page
 		let (lit, dark) = (r##"fill="#7C2D12""##, r##"fill="#0B1120""##);
-		assert!(has(0, 10, dark) && has(0, 12, lit));
-		assert!(has(1, 10, lit) && has(1, 12, dark));
+		assert!(has(0, 12, dark) && has(0, 14, lit));
+		assert!(has(1, 12, lit) && has(1, 14, dark));
+		assert!(has(0, 11, ">3/10<"));
+		let ai = super::preview();
+		assert!(ai[0].1[12].contains("◀") && ai[0].1[14].contains("▶"), "the AI profile's ◀ ▶ are in the same places");
 	}
 
 	#[test]

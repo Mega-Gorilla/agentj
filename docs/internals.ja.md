@@ -104,10 +104,11 @@ Claude を上、Codex を下の段に、1つずつタイルで出す。いない
 ```
 [Desktop] [Desktop] [Desktop] [Desktop] [Desktop]   ← 1ページに5つのデスクトップ
 [Agents ] [Agents ] [Agents ] [Agents ] [Agents ]   ← 上のキーのデスクトップのセッション
-[ 頁◀  ] [ n/N  ] [ 頁▶  ] [       ] [  AI   ]
+[  AI   ] [ n/N  ] [ 頁◀  ] [Refresh] [ 頁▶  ]
 ```
 
-右下の「AI」は、OpenDeck 付属の Starter Pack の「Switch Profile」で、下の AI プロファイルへ切り替える。
+左下の「AI」は、OpenDeck 付属の Starter Pack の「Switch Profile」で、下の AI プロファイルへ切り替える。ページの
+◀ ▶ は AI プロファイルの ◀ ▶ と同じ位置に置き、その間は AI Refresh（AI プロファイルと同じアクション）にする。
 
 ## AI のキー（Claude Code / Codex の状態）
 

@@ -332,35 +332,38 @@
     },
     {
       "action": {
-        "name": "Desktop Page Previous",
-        "uuid": "io.github.mega-gorilla.agentj.deskpageprev",
-        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
-        "tooltip": "The previous page of Desktop keys; Windows stays on its desktop. Dark when there is none; orange when a session there needs you.",
-        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+        "name": "Switch Profile",
+        "uuid": "com.amansprojects.starterpack.switchprofile",
+        "plugin": "com.amansprojects.starterpack.sdPlugin",
+        "tooltip": "Switch the selected profile",
+        "icon": "__OPENDECK__/plugins/com.amansprojects.starterpack.sdPlugin/icons/switchProfile.png",
         "disable_automatic_states": false,
         "visible_in_action_list": true,
-        "supported_in_multi_actions": false,
-        "property_inspector": "",
+        "supported_in_multi_actions": true,
+        "property_inspector": "__OPENDECK__/plugins/com.amansprojects.starterpack.sdPlugin/propertyInspector/switchProfile.html",
         "controllers": [
-          "Keypad"
+          "Keypad",
+          "Encoder"
         ],
         "encoder": null,
         "states": [
           {
-            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
-            "show": false
+            "image": "actionDefaultImage"
           }
         ]
       },
       "context": "Keypad.10.0",
       "states": [
         {
-          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+          "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCIgZm9udC1mYW1pbHk9IidZdSBHb3RoaWMgVUknLCdNZWlyeW8nLCdTZWdvZSBVSScsc2Fucy1zZXJpZiI+PHJlY3Qgd2lkdGg9IjE0NCIgaGVpZ2h0PSIxNDQiIGZpbGw9IiMzMTJFODEiLz48dGV4dCB4PSI3MiIgeT0iNjIiIGZvbnQtc2l6ZT0iNTIiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiNGRkZGRkYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGRvbWluYW50LWJhc2VsaW5lPSJjZW50cmFsIj5BSTwvdGV4dD48dGV4dCB4PSI3MiIgeT0iMTEyIiBmb250LXNpemU9IjIyIiBmaWxsPSIjQzdEMkZFIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0iY2VudHJhbCI+QWdlbnRzIOKWtjwvdGV4dD48L3N2Zz4K",
           "show": false
         }
       ],
       "current_state": 0,
-      "settings": {},
+      "settings": {
+        "device": "__DEVICE__",
+        "profile": "AI"
+      },
       "children": null
     },
     {
@@ -398,6 +401,72 @@
     },
     {
       "action": {
+        "name": "Desktop Page Previous",
+        "uuid": "io.github.mega-gorilla.agentj.deskpageprev",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "The previous page of Desktop keys; Windows stays on its desktop. Dark when there is none; orange when a session there needs you.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.12.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/prev.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {},
+      "children": null
+    },
+    {
+      "action": {
+        "name": "AI Refresh",
+        "uuid": "io.github.mega-gorilla.agentj.agentrefresh",
+        "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
+        "tooltip": "Read sessions and windows again now: put Codex sessions on the desktop of the ChatGPT window showing them, and clear sessions that look closed.",
+        "icon": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/refresh.svg",
+        "disable_automatic_states": false,
+        "visible_in_action_list": true,
+        "supported_in_multi_actions": false,
+        "property_inspector": "",
+        "controllers": [
+          "Keypad"
+        ],
+        "encoder": null,
+        "states": [
+          {
+            "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/refresh.svg",
+            "show": false
+          }
+        ]
+      },
+      "context": "Keypad.13.0",
+      "states": [
+        {
+          "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/refresh.svg",
+          "show": false
+        }
+      ],
+      "current_state": 0,
+      "settings": {},
+      "children": null
+    },
+    {
+      "action": {
         "name": "Desktop Page Next",
         "uuid": "io.github.mega-gorilla.agentj.deskpagenext",
         "plugin": "io.github.mega-gorilla.agentj.sdPlugin",
@@ -418,7 +487,7 @@
           }
         ]
       },
-      "context": "Keypad.12.0",
+      "context": "Keypad.14.0",
       "states": [
         {
           "image": "plugins/io.github.mega-gorilla.agentj.sdPlugin/imgs/next.svg",
@@ -427,43 +496,6 @@
       ],
       "current_state": 0,
       "settings": {},
-      "children": null
-    },
-    null,
-    {
-      "action": {
-        "name": "Switch Profile",
-        "uuid": "com.amansprojects.starterpack.switchprofile",
-        "plugin": "com.amansprojects.starterpack.sdPlugin",
-        "tooltip": "Switch the selected profile",
-        "icon": "__OPENDECK__/plugins/com.amansprojects.starterpack.sdPlugin/icons/switchProfile.png",
-        "disable_automatic_states": false,
-        "visible_in_action_list": true,
-        "supported_in_multi_actions": true,
-        "property_inspector": "__OPENDECK__/plugins/com.amansprojects.starterpack.sdPlugin/propertyInspector/switchProfile.html",
-        "controllers": [
-          "Keypad",
-          "Encoder"
-        ],
-        "encoder": null,
-        "states": [
-          {
-            "image": "actionDefaultImage"
-          }
-        ]
-      },
-      "context": "Keypad.14.0",
-      "states": [
-        {
-          "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCIgZm9udC1mYW1pbHk9IidZdSBHb3RoaWMgVUknLCdNZWlyeW8nLCdTZWdvZSBVSScsc2Fucy1zZXJpZiI+PHJlY3Qgd2lkdGg9IjE0NCIgaGVpZ2h0PSIxNDQiIGZpbGw9IiMzMTJFODEiLz48dGV4dCB4PSI3MiIgeT0iNjIiIGZvbnQtc2l6ZT0iNTIiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiNGRkZGRkYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGRvbWluYW50LWJhc2VsaW5lPSJjZW50cmFsIj5BSTwvdGV4dD48dGV4dCB4PSI3MiIgeT0iMTEyIiBmb250LXNpemU9IjIyIiBmaWxsPSIjQzdEMkZFIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0iY2VudHJhbCI+QWdlbnRzIOKWtjwvdGV4dD48L3N2Zz4K",
-          "show": false
-        }
-      ],
-      "current_state": 0,
-      "settings": {
-        "device": "__DEVICE__",
-        "profile": "AI"
-      },
       "children": null
     }
   ],

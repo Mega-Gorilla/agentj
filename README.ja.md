@@ -102,11 +102,12 @@ OpenDeck の画面で、カテゴリ **AgentJ** にアクションがありま�
 AI のプロファイル                                デスクトップのプロファイル
 [Claude] [Claude] [Claude] [Claude] [Claude]    [Desk]   [Desk]   [Desk]   [Desk]   [Desk]
 [Codex]  [Codex]  [Codex]  [Codex]  [Codex]     [Agents] [Agents] [Agents] [Agents] [Agents]
-[→Desk]  [Refresh] [◀]     [Summary] [▶]        [◀]      [n/N]    [▶]      [ ]      [→AI]
+[→Desk]  [Refresh] [◀]     [Summary] [▶]        [→AI]    [n/N]    [◀]      [Refresh] [▶]
 ```
 
 AI の段の1列が1つの仮想デスクトップで、同じデスクトップの Claude Code のセッションが Codex のセッションの上に並びます。
 デスクトップのプロファイルも1列が1つのデスクトップで、そのキーの下にそのデスクトップのセッションが並びます。
+ページの ◀ ▶ は AI のプロファイルの ◀ ▶ と同じ位置で、その間は AI Refresh です。
 
 **セッションのキーの長押し:** セッションのキーが、そのセッションの詳細画面に変わります。状態（といつからか）、
 デスクトップ、フォルダー、デスクトップを何で決めたか、バックグラウンドで動いているもの、承認待ちの数、最後に動いた

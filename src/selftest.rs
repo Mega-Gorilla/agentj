@@ -45,16 +45,20 @@ pub fn run() -> ExitCode {
 	}
 
 	let (sample_desktops, sample_occupants) = agents::keys::desktops_sample();
+	// the Desktop profile's refresh key is the agent part's AI Refresh
+	let default = |snap: &desktops::Snapshot, occupants: &[Option<desktops::Occupants>], page: usize| {
+		let mut keys = desktops::keys::preview(snap, occupants, page);
+		keys[13] = agents::keys::refresh_sample();
+		keys
+	};
 	let sample: String = (0..2)
-		.map(|page| {
-			grid(&format!("Default page {}/2 (sample data)", page + 1), &desktops::keys::preview(&sample_desktops, &sample_occupants, page))
-		})
+		.map(|page| grid(&format!("Default page {}/2 (sample data)", page + 1), &default(&sample_desktops, &sample_occupants, page)))
 		.collect();
 	let grids: String = agents::keys::preview().iter().map(|(title, keys)| grid(title, keys)).collect();
 	let html = format!(
 		r#"<!doctype html><meta charset="utf-8"><title>AgentJ preview</title><style>{STYLE}</style>{}{sample}{grids}"#,
 		// the page of the current desktop, as the deck shows it
-		grid("Default", &desktops::keys::preview(&snap, &agents::keys::occupants(&snap), snap.current / 5)),
+		grid("Default", &default(&snap, &agents::keys::occupants(&snap), snap.current / 5)),
 	);
 	let path = std::env::current_dir().unwrap_or_default().join("preview.html");
 	match std::fs::write(&path, html) {

@@ -184,17 +184,19 @@ pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 
 /// The suggested 3x5 layout (`layout/Default.json`) showing page `page`, for
 /// `--selftest`: five Desktop keys, the five Desktop Agents keys under them,
-/// then page ◀ / info / page ▶ and two keys that are not ours.
+/// then the switch to the AI profile (not ours), info, page ◀, AI Refresh and
+/// page ▶, ◀ ▶ where the AI profile has them. AI Refresh is the agent part's
+/// key: left empty here for the caller to fill in.
 pub fn preview(snap: &Snapshot, occupants: &[Option<Occupants>], page: usize) -> Vec<String> {
 	let page = Page::new(5, snap.count(), page);
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
 	let mut keys: Vec<String> = (0..5).map(|k| slot_face(snap, page.desktop(k), occupants)).collect();
 	keys.extend((0..5).map(|k| agents_face(snap, page.desktop(k), occupants)));
-	keys.push(page_arrow(false, &page, occupants));
+	keys.push(crate::render::empty());
 	keys.push(render::info(current, snap.count()));
+	keys.push(page_arrow(false, &page, occupants));
+	keys.push(crate::render::empty());
 	keys.push(page_arrow(true, &page, occupants));
-	keys.push(crate::render::empty());
-	keys.push(crate::render::empty());
 	keys
 }
 
