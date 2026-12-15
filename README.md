@@ -16,8 +16,8 @@ is over, but a background command or subagent it started is still running). Code
 - Press a session's key and Windows switches to the virtual desktop it runs on, with the session's window in front.
 - The summary key counts what needs you, and takes you to the session that has waited longest; press it again for the
   next one.
-- Keys for the virtual desktops themselves: one key per desktop with its name, coloured by its sessions (waiting for
-  you first, then still working, then answered), and under each, its Claude Code and Codex sessions as coloured
+- Keys for the virtual desktops themselves: one key per desktop, named and coloured after one of its sessions (waiting
+  for you first, then still working, then answered), or with the desktop's name when nobody is there, and under each, its Claude Code and Codex sessions as coloured
   tiles, one per session. You can keep this profile up, see every session at a glance,
   and still go straight to the one that needs you. With more desktops than keys, page through them.
 
@@ -86,7 +86,7 @@ In OpenDeck, the actions are under the **AgentJ** category:
 | AI Summary | How many sessions need you / have answered / are working. Press: go to the next session waiting for you, with its window in front. Hold: choose which tools it jumps to. |
 | AI Refresh | Re-read everything now: put each Codex session on the desktop of the ChatGPT window showing it, and clear away sessions that look closed. See the note below. |
 | AI Page Previous / Next | Page through the sessions when there are more than keys. |
-| Desktop | One virtual desktop per key, numbered in reading order; with more desktops than keys, a page at a time. Coloured by its sessions: one waiting for you (approval, input, error) first, then one still working, then an answer to read; plain when they are all idle. Press to switch to it. |
+| Desktop | One virtual desktop per key, numbered in reading order; with more desktops than keys, a page at a time. Named and coloured after one of its sessions: one waiting for you (approval, input, error) first, then one still working, then an answer to read; with only idle ones, named after one and left plain. With nobody there, the desktop's own name. Press to switch to it. |
 | Desktop Agents | The sessions on the desktop of the Desktop key in the same place (the first goes with the first), one tile each, Claude Code above Codex: orange `!` approval, `?` input, red `×` error, green `✓` answered; dark with an edge for working, background and idle (green edge). Press to jump to the one that needs you most. |
 | Desktop Page Previous / Next | Turn the page of Desktop keys (Windows stays on its desktop); orange when a session on a page that way needs you. Switching desktops turns to the page that shows it. |
 | Desktop Info | Current desktop / number of desktops, and its name. Press to go back to the page of the current desktop. |

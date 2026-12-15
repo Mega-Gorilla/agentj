@@ -46,6 +46,9 @@ pub struct Occupants {
 	/// The colour of its Desktop key: that of the session that colours it;
 	/// `None` keeps the key plain.
 	pub background: Option<&'static str>,
+	/// The name its Desktop key shows in place of the desktop's: that of the
+	/// session that colours it, or of an idle one.
+	pub name: String,
 }
 
 /// A desktop key: the number, and the name large under it. `name` is empty
@@ -211,16 +214,24 @@ mod tests {
 
 	#[test]
 	fn the_agents_key_shows_a_tile_per_session_in_a_row_per_tool() {
-		let o =
-			Occupants { rows: vec![row("Claude", vec![ORANGE, DARK], 0), row("Codex", vec![DARK], 0)], attention: true, background: None };
+		let o = Occupants {
+			rows: vec![row("Claude", vec![ORANGE, DARK], 0), row("Codex", vec![DARK], 0)],
+			attention: true,
+			background: None,
+			name: String::new(),
+		};
 		let key = agents(Some(&o));
 		assert_eq!(key.matches("<rect x=").count(), 3);
 		assert!(key.contains(">Claude<") && key.contains(">Codex<") && key.contains(">!<"));
 		// a dark tile has an edge
 		assert!(key.contains(r##"stroke="#94A3B8""##));
 		// no Claude: its row is blank, and Codex keeps its place
-		let codex_only =
-			Occupants { rows: vec![row("Claude", vec![], 0), row("Codex", vec![DARK], 0)], attention: false, background: None };
+		let codex_only = Occupants {
+			rows: vec![row("Claude", vec![], 0), row("Codex", vec![DARK], 0)],
+			attention: false,
+			background: None,
+			name: String::new(),
+		};
 		let key = agents(Some(&codex_only));
 		assert!(!key.contains(">Claude<") && key.contains(r#"y="83""#));
 		// nobody: an empty key
@@ -233,6 +244,7 @@ mod tests {
 			rows: vec![row("Claude", vec![ORANGE, DARK, DARK], 9), row("Codex", vec![], 0)],
 			attention: true,
 			background: None,
+			name: String::new(),
 		};
 		assert!(agents(Some(&o)).contains(">+9<"));
 		assert!(tile_x(TILES_PER_ROW - 1) + TILE_W <= 144.0 - 6.0);

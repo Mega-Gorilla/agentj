@@ -78,6 +78,18 @@ pub fn tally(sessions: &[(View, usize)], desktops: usize) -> Vec<Tally> {
 	out
 }
 
+/// The session whose name a Desktop key shows, as an index into `sessions`:
+/// the one that colours it (`key_rank`), or with only idle ones there, an
+/// idle one; within one state, the one that has been in it longest.
+pub fn key_session(sessions: &[(View, usize)], desktop: usize) -> Option<usize> {
+	sessions
+		.iter()
+		.enumerate()
+		.filter(|(_, (_, d))| *d == desktop)
+		.min_by_key(|(_, (s, _))| (key_rank((s.state, s.stale)).unwrap_or((4, s.state.urgency())), s.since))
+		.map(|(i, _)| i)
+}
+
 /// The session on a desktop to go to: the most pressing there, as an index
 /// into `sessions`; within one state, the one that has waited longest.
 pub fn most_pressing(sessions: &[(View, usize)], desktop: usize) -> Option<usize> {
@@ -184,6 +196,23 @@ mod tests {
 		assert_eq!(on_one(&[(State::Idle, false)]), None);
 		assert_eq!(on_one(&[(State::Idle, false), (State::Done, false)]), Some((State::Done, false)));
 		assert_eq!(on_one(&[]), None);
+	}
+
+	#[test]
+	fn the_desktop_key_is_named_after_the_session_that_colours_it() {
+		let mut sessions = vec![
+			session(Tool::Claude, State::Done, false, 0),
+			session(Tool::Codex, State::Working, false, 0),
+			session(Tool::Claude, State::Idle, false, 1),
+			session(Tool::Codex, State::Idle, false, 1),
+		];
+		sessions[2].0.since = 20;
+		sessions[3].0.since = 10;
+		// work over an answer, as for the colour
+		assert_eq!(key_session(&sessions, 0), Some(1));
+		// idle alone: the one idle longest
+		assert_eq!(key_session(&sessions, 1), Some(3));
+		assert_eq!(key_session(&sessions, 2), None);
 	}
 
 	#[test]

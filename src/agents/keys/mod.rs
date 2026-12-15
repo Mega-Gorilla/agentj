@@ -123,8 +123,8 @@ fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
 }
 
 /// How the agents on each desktop show on its Desktop and Desktop Agents
-/// keys, by desktop index: `None` where no session is. From the same sessions as the
-/// AI keys.
+/// keys, by desktop index: `None` where no session is. From the same sessions
+/// as the AI keys.
 pub fn occupants(snap: &Snapshot) -> Vec<Option<Occupants>> {
 	occupants_of(&agent_view(snap), snap.count())
 }
@@ -132,11 +132,17 @@ pub fn occupants(snap: &Snapshot) -> Vec<Option<Occupants>> {
 fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
 	occupancy::tally(sessions, desktops)
 		.into_iter()
-		.map(|t| {
-			(!t.is_empty()).then(|| Occupants {
+		.enumerate()
+		.map(|(desktop, t)| {
+			if t.is_empty() {
+				return None;
+			}
+			let name = occupancy::key_session(sessions, desktop).map(|i| sessions[i].0.label.clone()).unwrap_or_default();
+			Some(Occupants {
 				rows: vec![super::render::tool_row(Tool::Claude, &t.claude), super::render::tool_row(Tool::Codex, &t.codex)],
 				attention: t.attention(),
 				background: t.key_state().map(|(state, stale)| super::render::desktop_colour(state, stale)),
+				name,
 			})
 		})
 		.collect()

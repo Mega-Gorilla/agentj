@@ -1,7 +1,9 @@
 //! The desktop keys:
 //! - Desktop (slot): a device's Desktop keys, in reading order (row, then
 //!   column), show a page of desktops, as many as there are keys, each in the
-//!   colour of the agents on it (`Occupants::background`). Press to switch to
+//!   colour of the agents on it (`Occupants::background`) and under the name
+//!   of the session that colours it (`Occupants::name`); without agents,
+//!   under the desktop's own name. Press to switch to
 //!   that desktop. Keys beyond the last desktop go dark, so the
 //!   keys follow desktops being added or removed.
 //! - Desktop Agents: the k-th of them shows the sessions on the desktop of the
@@ -114,15 +116,15 @@ fn shown(snap: &Snapshot) -> Snapshot {
 	Snapshot { names, ..snap.clone() }
 }
 
-/// A desktop key: the desktop at `index`, in the colour of the agents on it,
-/// or dark if there is no such desktop.
+/// A desktop key: the desktop at `index`, under the name and in the colour of
+/// the agents on it (or its own name when nobody is there), or dark if there
+/// is no such desktop.
 fn slot_face(snap: &Snapshot, index: usize, occupants: &[Option<Occupants>]) -> String {
-	match snap.names.get(index) {
-		Some(name) => {
-			let background = occupants.get(index).and_then(Option::as_ref).and_then(|o| o.background);
-			render::slot(index, name, index == snap.current, background)
-		}
-		None => crate::render::empty(),
+	let Some(desktop_name) = snap.names.get(index) else { return crate::render::empty() };
+	// With agents there, their name and colour; without, the desktop's name.
+	match occupants.get(index).and_then(Option::as_ref) {
+		Some(o) => render::slot(index, &o.name, index == snap.current, o.background),
+		None => render::slot(index, desktop_name, index == snap.current, None),
 	}
 }
 

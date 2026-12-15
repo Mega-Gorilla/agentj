@@ -79,11 +79,14 @@ pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
 			Some((s, desktop))
 		})
 		.collect();
-	let more = |tool, state, desktop| (View { tool, state, ..sessions[0].0.clone() }, desktop);
+	let more = |tool, state, label: &str, desktop| (View { tool, state, label: label.to_owned(), ..sessions[0].0.clone() }, desktop);
 	let first = crate::demo::DESKTOP_NAMES.len();
-	let mut extra = vec![more(Tool::Codex, State::Idle, first), more(Tool::Claude, State::Error, first + 1)];
-	extra.extend((0..12).map(|_| more(Tool::Codex, State::Working, first + 1)));
-	extra.push(more(Tool::Claude, State::Working, first + 2));
+	let mut extra = vec![
+		more(Tool::Codex, State::Idle, "とても長い日本語のセッションの名前", first),
+		more(Tool::Claude, State::Error, "build-fix", first + 1),
+	];
+	extra.extend((0..12).map(|_| more(Tool::Codex, State::Working, "build", first + 1)));
+	extra.push(more(Tool::Claude, State::Working, "notes", first + 2));
 	sessions.extend(extra);
 	let occupants = super::occupants_of(&sessions, snap.count());
 	(snap, occupants)
@@ -100,6 +103,12 @@ mod tests {
 		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
 		// the top row: names, no tiles; desktop 3 is framed
 		assert!(has(0, 1, ">web-app<") && !has(0, 1, "<rect x=") && has(0, 2, "#FF3B30"));
+		// each named after the session that colours it: review over work,
+		// work over an answer, input; stalled; idle alone, cut to fit
+		assert!(has(0, 0, ">inbox<") && has(0, 2, ">api-tests<") && has(0, 3, ">docs<") && has(0, 4, ">mobile<"));
+		assert!(has(1, 0, ">infra<") && has(1, 1, "…") && has(1, 2, ">build-fix<") && has(1, 3, ">notes<"));
+		// nobody there: the desktop's own name (here only its number)
+		assert!(has(1, 4, ">10<"));
 		// each in the colour of the session that colours it: an answer alone
 		// is green; an approval beats work; stalled, error, work; idle alone
 		// and nobody stay plain
