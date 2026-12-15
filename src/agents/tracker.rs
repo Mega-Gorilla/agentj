@@ -31,13 +31,6 @@ pub fn key(tool: Tool, session_id: &str) -> String {
 	format!("{tool:?}:{session_id}")
 }
 
-/// What changed the sessions while those saved earlier could not be read
-/// (`store`), kept to be done again on them once they can be.
-pub enum Pending {
-	Event { tool: Tool, event: Box<Event>, recent: Vec<WindowInfo> },
-	Hide { id: String, at: u64 },
-}
-
 #[derive(Default)]
 pub struct Tracker {
 	/// Live sessions, and ended ones kept for a while (`Session::ended`).
@@ -163,22 +156,22 @@ impl Tracker {
 			.collect()
 	}
 
-	/// Start again from the sessions saved earlier, which could not be read
-	/// until now, and do again on them what happened meanwhile, in order: a
-	/// session that came back keeps what was saved about it (its name, its
-	/// desktop), as it would have if they had been read at the start.
-	pub fn replay(&mut self, saved: HashMap<String, Session>, pending: Vec<Pending>, codex_auto_review: bool) {
-		self.sessions = saved;
-		for change in pending {
-			match change {
-				Pending::Event { tool, event, recent } => {
-					self.apply(tool, *event, &recent, codex_auto_review);
-				}
-				Pending::Hide { id, at } => {
-					self.hide(&id, at);
+	/// Join the sessions saved earlier, which could not be read until now, to
+	/// those that came meanwhile. A session in both is the one that came, with
+	/// what was saved about it that it does not know yet (its name, its
+	/// desktop...), as if it had been resumed from the list; what happened to
+	/// it meanwhile (its events, being hidden or cleared away) stays. Sessions
+	/// past keeping at `now` are then let go, as `sweep` does.
+	pub fn recover(&mut self, saved: HashMap<String, Session>, now: u64) {
+		for (key, saved) in saved {
+			match self.sessions.get_mut(&key) {
+				Some(session) => session.take_saved(saved),
+				None => {
+					self.sessions.insert(key, saved);
 				}
 			}
 		}
+		self.sessions.retain(|_, s| !s.forgotten(now));
 	}
 
 	/// Take a session off the deck by hand, as the refresh key does with one

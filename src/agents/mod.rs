@@ -47,7 +47,7 @@ pub mod windows;
 use self::event::{Event, Hook};
 pub use self::listener::serve;
 pub use self::model::{Detail, State, Tool, View};
-use self::tracker::{Pending, Tracker};
+use self::tracker::Tracker;
 use crate::clock::now_ms;
 
 /// Per tool: how long before its hook a prompt was sent, roughly, and how far
@@ -78,28 +78,12 @@ pub fn subscribe() -> watch::Receiver<u64> {
 	CHANGED.subscribe()
 }
 
-/// What changed the sessions while the saved ones could not be read.
-static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
-
-fn pending() -> std::sync::MutexGuard<'static, Vec<Pending>> {
-	PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Keep `change`, made under the tracker's lock, if the saved sessions could
-/// not be read so far.
-fn keep_if_unread(change: impl FnOnce() -> Pending) {
-	if store::unread() {
-		pending().push(change());
-	}
-}
-
-/// If the sessions saved earlier can be read at last, start again from them
-/// and do again what happened meanwhile. Returns whether they were read.
+/// If the sessions saved earlier can be read at last, join them to those
+/// that came meanwhile. Returns whether they were read.
 fn recover(tracker: &mut Tracker) -> bool {
 	let Some(saved) = store::recover(now_ms()) else { return false };
-	let pending = std::mem::take(&mut *pending());
-	log::info!("the saved sessions could be read at last: {} of them, and {} changes since", saved.len(), pending.len());
-	tracker.replay(saved, pending, auto_review());
+	log::info!("the saved sessions could be read at last: {} of them", saved.len());
+	tracker.recover(saved, now_ms());
 	true
 }
 
@@ -120,12 +104,7 @@ pub fn visible() -> Vec<View> {
 /// Take the session `id` (`View::id`) off the deck until its next event.
 /// Returns whether there was such a session.
 pub fn hide(id: &str) -> bool {
-	let hidden = {
-		let mut tracker = tracker();
-		let at = now_ms();
-		keep_if_unread(|| Pending::Hide { id: id.to_owned(), at });
-		tracker.hide(id, at)
-	};
+	let hidden = tracker().hide(id, now_ms());
 	match &hidden {
 		Some(label) => {
 			log::info!("{label}: hidden by hand, back with its next event");
@@ -151,11 +130,7 @@ fn on_event(tool: Tool, mut event: Event) {
 	} else {
 		Vec::new()
 	};
-	let any = {
-		let mut tracker = tracker();
-		keep_if_unread(|| Pending::Event { tool, event: Box::new(event.clone()), recent: recent.clone() });
-		tracker.apply(tool, event, &recent, auto_review())
-	};
+	let any = tracker().apply(tool, event, &recent, auto_review());
 	if any {
 		changed();
 	}

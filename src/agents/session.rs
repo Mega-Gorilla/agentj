@@ -11,7 +11,7 @@ use crate::win::window::WindowInfo;
 /// (Claude Code has no hook for Esc / interrupt).
 pub(super) const STALE_MS: u64 = 15 * 60 * 1000;
 /// Sessions with no event for this long are dropped.
-const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
+pub(super) const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
 /// An automatic review takes seconds. A request open for longer than this is
 /// shown as waiting for the user after all: the thread may not be using the
 /// reviewer the config file names.
@@ -140,6 +140,22 @@ pub struct Session {
 }
 
 impl Session {
+	/// Take from `saved`, the same session as saved earlier, what this one
+	/// does not know yet. What it knows itself is newer, and stays.
+	pub fn take_saved(&mut self, saved: Session) {
+		if self.name.is_none() {
+			(self.name, self.name_checked, self.title_offset) = (saved.name, saved.name_checked, saved.title_offset);
+		}
+		if self.desktop.is_none() {
+			(self.desktop, self.desktop_from) = (saved.desktop, saved.desktop_from);
+		}
+		self.window = self.window.or(saved.window);
+		self.cwd = self.cwd.take().or(saved.cwd);
+		self.transcript = self.transcript.take().or(saved.transcript);
+		self.prompted |= saved.prompted;
+		self.hidden |= saved.hidden;
+	}
+
 	pub fn new(tool: Tool, id: &str, ts: u64) -> Self {
 		Session {
 			tool,

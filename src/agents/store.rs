@@ -21,13 +21,9 @@ pub fn load(now: u64) -> HashMap<String, Session> {
 	store().read(now).unwrap_or_default()
 }
 
-/// Whether the file is there but could not be read so far.
-pub fn unread() -> bool {
-	!store().read
-}
-
 /// The sessions saved last time, if they could not be read so far and can
-/// be now; then the caller starts again from them (`Tracker::replay`).
+/// be now, as they were when the plugin first tried to read them; the caller
+/// joins them to those that came since (`Tracker::recover`).
 pub fn recover(now: u64) -> Option<HashMap<String, Session>> {
 	let mut store = store();
 	if store.read { None } else { store.read(now) }
@@ -46,11 +42,14 @@ struct Store {
 	read: bool,
 	/// Why it could not be read, as last told in the log.
 	told: Option<String>,
+	/// When it was first tried and could not be read: what was saved is
+	/// brought up to then, as it would have been had it been read.
+	first_tried: Option<u64>,
 }
 
 impl Store {
 	fn new(path: PathBuf) -> Self {
-		Store { path, read: false, told: None }
+		Store { path, read: false, told: None, first_tried: None }
 	}
 
 	/// What is in the file, brought up to date; None if it cannot be read,
@@ -62,9 +61,10 @@ impl Store {
 					log::info!("{} can be read again", self.path.display());
 				}
 				self.read = true;
-				Some(migrate(saved.unwrap_or_default(), now))
+				Some(migrate(saved.unwrap_or_default(), self.first_tried.take().unwrap_or(now)))
 			}
 			Err(e) => {
+				self.first_tried.get_or_insert(now);
 				let why = e.to_string();
 				if self.told.as_deref() != Some(&why) {
 					log::warn!(
@@ -163,6 +163,29 @@ mod tests {
 		assert_eq!(back["Claude:earlier"].name.as_deref(), Some("saved"));
 		store.save(&HashMap::new());
 		assert_eq!(paths::load_json::<HashMap<String, Session>>(&path).unwrap().unwrap().len(), 0);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn sessions_read_late_are_as_they_were_when_first_tried() {
+		use crate::agents::session::FORGET_MS;
+		use std::fs::OpenOptions;
+		use std::os::windows::fs::OpenOptionsExt;
+		let dir = crate::paths::test_folder("late");
+		let path = dir.join("agents.json");
+		let mut ended = Session::new(Tool::Codex, "e", 1);
+		ended.ended = Some(1_000);
+		paths::write_json(&path, &HashMap::from([("Codex:e".to_owned(), ended)])).unwrap();
+
+		let mut store = Store::new(path.clone());
+		{
+			let _held = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+			assert!(store.read(1_000 + FORGET_MS - 120_000).is_none());
+			assert!(store.read(1_000 + FORGET_MS - 60_000).is_none());
+		}
+		// past keeping now, not when it was first tried: kept, for the caller
+		// to see whether it came back meanwhile
+		assert!(store.read(1_000 + FORGET_MS + 60_000).unwrap().contains_key("Codex:e"));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }

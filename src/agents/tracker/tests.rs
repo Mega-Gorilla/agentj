@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::event::BackgroundTask;
-use crate::agents::session::{REVIEW_OVERDUE_MS, STALE_MS};
+use crate::agents::session::{FORGET_MS, REVIEW_OVERDUE_MS, STALE_MS};
 
 const S: &str = "s";
 
@@ -514,30 +514,57 @@ fn a_session_remembers_the_window_that_placed_it() {
 }
 
 #[test]
-fn what_came_while_the_saved_sessions_could_not_be_read_is_done_again_on_them() {
-	// saved last time: the session, with its name and desktop
-	let mut saved = Session::new(Tool::Codex, S, 1_000);
-	saved.name = Some("saved".to_owned());
-	saved.desktop = Some("D2".to_owned());
-	let saved = HashMap::from([(key(Tool::Codex, S), saved)]);
-	// the file could not be read at the start: the same session starts again,
-	// another one comes, and is hidden by hand
-	let mut tracker = Tracker::default();
-	let mut pending = Vec::new();
-	let mut other = ev("SessionStart", 5_000);
-	other.session_id = "o".to_owned();
-	for event in [ev("SessionStart", 5_000), ev("UserPromptSubmit", 6_000), other] {
-		pending.push(Pending::Event { tool: Tool::Codex, event: Box::new(event.clone()), recent: Vec::new() });
-		tracker.apply(Tool::Codex, event, &[], false);
-	}
-	pending.push(Pending::Hide { id: key(Tool::Codex, "o"), at: 7_000 });
-	tracker.hide(&key(Tool::Codex, "o"), 7_000);
-	assert_eq!(tracker.sessions[&key(Tool::Codex, S)].name, None);
+fn a_session_that_came_before_the_saved_ones_could_be_read_gets_what_was_saved_about_it() {
+	let mut saved = named(Tool::Codex, S, "saved", Some("D2"));
+	saved.ended = Some(1_000);
+	// the file could not be read at the start: the same session starts again
+	let mut t = Tracker::default();
+	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 5_000), ev("UserPromptSubmit", 6_000)]);
+	assert_eq!(t.sessions[&key(Tool::Codex, S)].name, None);
 
-	tracker.replay(saved, pending, false);
-	let s = &tracker.sessions[&key(Tool::Codex, S)];
+	t.recover(HashMap::from([(key(Tool::Codex, S), saved)]), 7_000);
+	let s = &t.sessions[&key(Tool::Codex, S)];
 	assert_eq!((s.name.as_deref(), s.desktop.as_deref()), (Some("saved"), Some("D2")));
-	assert_eq!(s.state, State::Working);
-	assert!(tracker.sessions[&key(Tool::Codex, "o")].ended.is_some());
-	assert_eq!(tracker.sessions.len(), 2);
+	assert_eq!((s.state, s.ended, s.prompted), (State::Working, None, true));
+}
+
+#[test]
+fn what_happened_before_the_saved_sessions_could_be_read_stays() {
+	let saved = HashMap::from([
+		(key(Tool::Codex, S), named(Tool::Codex, S, "saved", Some("D2"))),
+		(key(Tool::Claude, "c"), named(Tool::Claude, "c", "cleared", Some("D1"))),
+		(key(Tool::Claude, "k"), named(Tool::Claude, "k", "kept", Some("D1"))),
+	]);
+	let mut t = Tracker::default();
+	let mut c = ev("UserPromptSubmit", 5_000);
+	c.session_id = "c".to_owned();
+	feed(&mut t, Tool::Claude, false, vec![c]);
+	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 5_000)]);
+	// cleared away by hand, and a desktop found for the Codex thread
+	t.hide(&key(Tool::Claude, "c"), 6_000);
+	t.sessions.get_mut(&key(Tool::Codex, S)).unwrap().desktop = Some("D3".to_owned());
+
+	t.recover(saved, 7_000);
+	assert_eq!(t.sessions[&key(Tool::Claude, "c")].ended, Some(6_000));
+	assert_eq!(t.sessions[&key(Tool::Claude, "c")].name.as_deref(), Some("cleared"));
+	let codex = &t.sessions[&key(Tool::Codex, S)];
+	assert_eq!((codex.name.as_deref(), codex.desktop.as_deref()), (Some("saved"), Some("D3")));
+	// a session saved alone is there, as after a normal start
+	assert_eq!(t.sessions[&key(Tool::Claude, "k")].name.as_deref(), Some("kept"));
+	assert_eq!(t.sessions.len(), 3);
+}
+
+#[test]
+fn saved_sessions_past_keeping_when_they_are_read_are_let_go_unless_they_came_back() {
+	let mut back = named(Tool::Codex, S, "back", Some("D2"));
+	back.ended = Some(1_000);
+	let mut gone = named(Tool::Codex, "g", "gone", None);
+	gone.ended = Some(1_000);
+	let saved = HashMap::from([(key(Tool::Codex, S), back), (key(Tool::Codex, "g"), gone)]);
+	let mut t = Tracker::default();
+	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 1_000 + FORGET_MS - 60_000)]);
+
+	t.recover(saved, 1_000 + FORGET_MS + 60_000);
+	assert_eq!(t.sessions[&key(Tool::Codex, S)].name.as_deref(), Some("back"));
+	assert!(!t.sessions.contains_key(&key(Tool::Codex, "g")));
 }

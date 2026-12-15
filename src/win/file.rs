@@ -26,7 +26,8 @@ pub fn copy_access(from: &Path, to: &File) -> io::Result<()> {
 }
 
 /// Whether the file has data streams of its own, besides its content: a
-/// new file in its place would not have them.
+/// new file in its place would not have them. An error if they cannot all be
+/// looked at.
 pub fn has_other_streams(path: &Path) -> io::Result<bool> {
 	let path = HSTRING::from(path);
 	let mut found = WIN32_FIND_STREAM_DATA::default();
@@ -37,18 +38,33 @@ pub fn has_other_streams(path: &Path) -> io::Result<bool> {
 		Err(e) if e.code() == ERROR_HANDLE_EOF.to_hresult() => return Ok(false), // no stream at all
 		Err(e) => return Err(e.into()),
 	};
-	let mut other = false;
-	loop {
-		let name = String::from_utf16_lossy(&found.cStreamName);
-		other |= name.trim_end_matches('\0') != "::$DATA";
-		// SAFETY: the search handle from above, and room for a description.
-		if unsafe { FindNextStreamW(find, (&raw mut found).cast()) }.is_err() {
-			break;
+	let mut first = true;
+	let names = std::iter::from_fn(|| {
+		if !std::mem::take(&mut first) {
+			// SAFETY: the search handle from above, and room for a description.
+			match unsafe { FindNextStreamW(find, (&raw mut found).cast()) } {
+				Ok(()) => {}
+				Err(e) if e.code() == ERROR_HANDLE_EOF.to_hresult() => return None,
+				Err(e) => return Some(Err(e.into())),
+			}
 		}
-	}
+		Some(Ok(String::from_utf16_lossy(&found.cStreamName).trim_end_matches('\0').to_owned()))
+	});
+	let other = any_other(names);
 	// SAFETY: the search handle from above, closed once.
 	let _ = unsafe { FindClose(find) };
-	Ok(other)
+	other
+}
+
+/// Whether any of the streams named is not the file's content, the first
+/// error if one comes before such a stream.
+fn any_other(names: impl Iterator<Item = io::Result<String>>) -> io::Result<bool> {
+	for name in names {
+		if name? != "::$DATA" {
+			return Ok(true);
+		}
+	}
+	Ok(false)
 }
 
 /// Whether the file takes no rules from its folder.
@@ -86,5 +102,25 @@ fn access(path: &Path) -> io::Result<Vec<u8>> {
 			}
 			Err(e) => return Err(e.into()),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn names(list: Vec<io::Result<&str>>) -> io::Result<bool> {
+		any_other(list.into_iter().map(|n| n.map(str::to_owned)))
+	}
+
+	#[test]
+	fn a_stream_that_cannot_be_looked_at_is_not_taken_for_none() {
+		assert!(!names(vec![Ok("::$DATA")]).unwrap());
+		assert!(names(vec![Ok("::$DATA"), Ok(":note:$DATA")]).unwrap());
+		// the search fails before the rest are seen: not "none"
+		let failed = names(vec![Ok("::$DATA"), Err(io::Error::other("cannot go on"))]);
+		assert_eq!(failed.unwrap_err().to_string(), "cannot go on");
+		// one is enough, whatever comes after it
+		assert!(names(vec![Ok(":note:$DATA"), Err(io::Error::other("cannot go on"))]).unwrap());
 	}
 }
