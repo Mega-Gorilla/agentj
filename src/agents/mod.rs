@@ -83,7 +83,12 @@ pub fn subscribe() -> watch::Receiver<u64> {
 /// Before the first session comes, the sessions saved last time, if they
 /// could not be read at the start and can be now. Returns whether they were.
 fn read_late(tracker: &mut Tracker) -> bool {
-	read_late_from(tracker, |has_sessions| store::read_late(now_ms(), has_sessions))
+	read_late_from(tracker, saved_now)
+}
+
+/// The sessions saved last time, if they can be read now (`store::read_late`).
+fn saved_now(has_sessions: bool) -> Option<HashMap<String, Session>> {
+	store::read_late(now_ms(), has_sessions)
 }
 
 /// `read_late`, with the sessions saved last time from `read` (given whether
@@ -169,7 +174,7 @@ pub async fn sweep() -> usize {
 	// sessions read only now get their names and places read first, too
 	let start = {
 		let mut tracker = tracker();
-		let start = refresh_starts(&mut tracker, |has_sessions| store::read_late(now_ms(), has_sessions));
+		let start = refresh_starts(&mut tracker, saved_now);
 		tracker.names_due_now();
 		start
 	};
@@ -277,6 +282,14 @@ mod tests {
 		let start = refresh_starts(&mut t, |_| Some(saved()));
 		assert_eq!(start, RefreshStart { read: true, judges: true });
 		assert_eq!(t.sessions.len(), 1);
+	}
+
+	#[test]
+	fn the_refresh_key_does_not_judge_when_what_is_read_at_its_start_has_no_session() {
+		// read, with no session in it (none saved, or all forgotten)
+		let mut t = Tracker::default();
+		let start = refresh_starts(&mut t, |_| Some(HashMap::new()));
+		assert_eq!(start, RefreshStart { read: true, judges: false });
 	}
 
 	#[test]
