@@ -196,7 +196,7 @@ pub fn go_to_agents_on(desktop: usize) {
 }
 
 /// Desktop Agents key `key` of `device` went down. Returns the press, for
-/// `desktop_agents_held`.
+/// `hold_desktop_agents`.
 pub fn desktop_agents_down(device: &str, key: &str) -> u64 {
 	keys().presses.agents_down(device, key)
 }

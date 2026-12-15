@@ -467,6 +467,15 @@ mod tests {
 		lists.settle(&settling);
 		assert!(!lists.key_down("deck", "close", None, now));
 		assert_eq!(lists.key_up("deck", "close"), KeyUp::Usual);
+		// a key that went down in that while, and came up once the keys were
+		// drawn back, does nothing either
+		lists.open("deck", "D0", &snap, &sessions, now);
+		redraw(&mut lists, "deck", drawn(&["a"], 1));
+		assert!(lists.update(&snap, &sessions, now + IDLE * 2).is_empty());
+		let settling = lists.settling();
+		assert!(lists.key_down("deck", "close", None, now));
+		lists.settle(&settling);
+		assert_eq!(lists.key_up("deck", "close"), KeyUp::Nothing);
 	}
 
 	#[test]
