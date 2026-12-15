@@ -1,0 +1,384 @@
+//! All sessions and the rules that move them, from hook events, windows and
+//! names read from disk. No I/O: what it needs from Windows or the disk is
+//! handed in, so every rule is unit tested (`tracker/tests.rs`).
+
+use std::collections::HashMap;
+
+use super::event::{Event, Hook, next_state};
+use super::model::{Detail, State, Tool, View};
+use super::session::{Evidence, Session};
+use super::windows::{CLAUDE_APP_TITLE, typed_from};
+use crate::win::window::WindowInfo;
+
+/// The refresh key removes a Codex session with no known desktop once it has
+/// been quiet for this long.
+const SWEEP_IDLE_MS: u64 = 30 * 60 * 1000;
+/// How often a session's name is read again from disk.
+const NAME_REFRESH_MS: u64 = 10_000;
+/// Codex names its automatic approval-review subagents like this.
+const CODEX_REVIEWER: &str = "Guardian review";
+
+/// Claude Code holds a prompt sent while it is busy and runs its hook only
+/// when it takes the prompt in, by when the user may well be on another
+/// desktop. (Codex takes such a prompt in at once: its hook comes while the
+/// window it was typed into is still around.)
+fn hook_waits_for_busy_session(tool: Tool) -> bool {
+	tool == Tool::Claude
+}
+
+/// The key of a session in `Tracker::sessions` and `View::id`.
+pub fn key(tool: Tool, session_id: &str) -> String {
+	format!("{tool:?}:{session_id}")
+}
+
+#[derive(Default)]
+pub struct Tracker {
+	/// Live sessions, and ended ones kept for a while (`Session::ended`).
+	pub sessions: HashMap<String, Session>,
+}
+
+impl Tracker {
+	/// Apply one hook event. Returns whether anything may have changed.
+	///
+	/// `recent` is the windows that were in front around the time of a
+	/// prompt, likeliest first (see `front::around`).
+	pub fn apply(&mut self, tool: Tool, mut event: Event, recent: &[WindowInfo], codex_auto_review: bool) -> bool {
+		// Codex reports its subagents with agent_*, under the parent's session
+		// id. Claude reports subagent work inside the parent session, which is fine.
+		if tool == Tool::Codex && (event.agent_id.is_some() || event.agent_type.is_some()) {
+			return false;
+		}
+		let key = key(tool, &event.session_id);
+		if self.sessions.get(&key).and_then(|s| s.ended).is_some_and(|ended| event.ts <= ended) {
+			return false; // from before the session ended
+		}
+		if event.hook == Hook::SessionEnd {
+			let session = self.sessions.entry(key).or_insert_with(|| Session::new(tool, &event.session_id, event.ts));
+			if event.ts < session.last {
+				log::info!("{tool:?} {}: an old SessionEnd arrived late, ignored", session.label());
+				return false; // the session has gone on since
+			}
+			if session.ended.is_none() {
+				log::info!("{tool:?} {}: ended", session.label());
+			}
+			session.end(event.ts);
+			return true;
+		}
+
+		// A window titled with another of this tool's sessions is that
+		// session's, not this one's.
+		let others: Vec<String> = self
+			.sessions
+			.iter()
+			.filter(|(k, s)| **k != key && s.tool == tool && s.ended.is_none())
+			.filter_map(|(_, s)| s.name.clone())
+			.collect();
+		let session = self.sessions.entry(key).or_insert_with(|| Session::new(tool, &event.session_id, event.ts));
+		if let Some(ended) = session.ended.take() {
+			// Resumed: a fresh start, but its name and desktop are still good.
+			log::info!("{tool:?} {}: resumed", session.label());
+			session.state = State::Idle;
+			session.since = event.ts;
+			session.last = ended;
+		}
+		let before = session.shown(event.ts, codex_auto_review).0;
+
+		if let Some(cwd) = event.cwd.take() {
+			session.cwd = Some(cwd);
+		}
+		if let Some(path) = event.transcript_path.take() {
+			session.transcript = Some(path);
+		}
+		if let Some(title) = event.session_title.take().filter(|t| !t.trim().is_empty()) {
+			session.name = Some(title);
+		}
+		if event.hook == Hook::SessionStart {
+			let source = event.source.as_deref().unwrap_or("?");
+			log::info!("{tool:?} {}: session start ({source})", session.label());
+		}
+		if event.hook == Hook::UserPromptSubmit {
+			place_by_prompt(session, &event, recent, &others);
+		}
+
+		session.track_calls(&event);
+		if let Some(tasks) = event.background_tasks.as_ref().filter(|t| !t.is_empty()) {
+			let tasks: Vec<String> = tasks.iter().map(|t| format!("{} {}", t.kind, t.status)).collect();
+			log::info!("{tool:?} {}: turn over, background work going on: {tasks:?}", session.label());
+		}
+		if event.ts >= session.last {
+			session.last = event.ts;
+			session.background = event.background_tasks.iter().flatten().map(|t| t.kind.clone()).collect();
+			if let Some(state) = next_state(&event)
+				&& state != session.state
+			{
+				session.state = state;
+				session.since = event.ts;
+			}
+		}
+		let after = session.shown(event.ts, codex_auto_review).0;
+		if after != before {
+			log::info!("{tool:?} {}: {before:?} -> {after:?} ({})", session.label(), event.hook.name());
+		}
+		true
+	}
+
+	/// Sessions to show on the deck.
+	pub fn views(&self, now: u64, codex_auto_review: bool) -> Vec<View> {
+		self.sessions
+			.iter()
+			.filter(|(_, s)| s.visible())
+			.map(|(id, s)| {
+				let (state, since) = s.shown(now, codex_auto_review);
+				let (desktop, placed_by) = match (&s.desktop, self.namesake_desktop(s)) {
+					(Some(desktop), _) => (Some(desktop.clone()), s.desktop_from.label()),
+					(None, Some(desktop)) => (Some(desktop), "Claude namesake"),
+					(None, None) => (None, Evidence::Unknown.label()),
+				};
+				let detail = Detail {
+					folder: s.folder(),
+					placed_by,
+					background: if state == State::Background { s.background.clone() } else { Vec::new() },
+					asks: s.asks.len(),
+					last: s.last,
+				};
+				View {
+					id: id.clone(),
+					tool: s.tool,
+					label: s.label(),
+					state,
+					stale: s.is_stale(now),
+					since,
+					desktop,
+					window: s.window,
+					detail,
+				}
+			})
+			.collect()
+	}
+
+	/// Take a session off the deck by hand, as the refresh key does with one
+	/// that looks closed: it comes back with its next event. Returns its label.
+	pub fn hide(&mut self, id: &str, now: u64) -> Option<String> {
+		let s = self.sessions.get_mut(id).filter(|s| s.ended.is_none())?;
+		s.end(now);
+		Some(format!("{:?} {}", s.tool, s.label()))
+	}
+
+	/// Every ChatGPT window is titled just "ChatGPT", so a Codex thread that
+	/// has not had a prompt typed since we started tracking it borrows the
+	/// desktop of the Claude session with the same name (the user names a
+	/// project's Claude session and Codex thread alike). Not stored, so it
+	/// follows the Claude window if it moves; none if same-named sessions sit
+	/// on different desktops.
+	fn namesake_desktop(&self, codex: &Session) -> Option<String> {
+		if codex.tool != Tool::Codex {
+			return None;
+		}
+		let name = codex.name.as_deref()?.trim();
+		let mut desktops = self
+			.sessions
+			.values()
+			.filter(|s| s.tool == Tool::Claude && !s.hidden && s.ended.is_none())
+			.filter(|s| s.name.as_deref().is_some_and(|n| n.trim().eq_ignore_ascii_case(name)))
+			.filter_map(|s| s.desktop.as_deref());
+		let first = desktops.next()?;
+		desktops.all(|d| d == first).then(|| first.to_owned())
+	}
+
+	/// Put `tool`'s sessions on the desktop of the app window that shows them
+	/// by name (`WindowInfo::title`): a Claude window titled with the session
+	/// name, a ChatGPT window showing the Codex thread. Not when windows with
+	/// that name sit on different desktops: then it is not known which is
+	/// whose, and what is recorded stays. Returns whether any moved.
+	pub fn place_by_names(&mut self, tool: Tool, windows: &[WindowInfo]) -> bool {
+		let mut any = false;
+		for s in self.sessions.values_mut().filter(|s| s.tool == tool && s.ended.is_none()) {
+			let Some(name) = s.name.as_deref() else { continue };
+			let mut named = windows.iter().filter(|w| w.title == name && w.desktop.is_some());
+			let Some(first) = named.next() else { continue };
+			if named.all(|w| w.desktop == first.desktop) && s.place(first, Evidence::App) {
+				log::info!("{tool:?} {}: placed by its app window", s.label());
+				any = true;
+			}
+		}
+		any
+	}
+
+	/// Put Claude sessions on the desktop of their window. Returns whether
+	/// any moved.
+	pub fn place_by_windows(&mut self, windows: &[WindowInfo]) -> bool {
+		let mut any = self.place_by_names(Tool::Claude, windows);
+		// Some windows are titled just "Claude" instead of their session's
+		// name. With exactly one of those and exactly one session that has no
+		// window of its own, they go together.
+		let untitled: Vec<&WindowInfo> = windows.iter().filter(|w| w.title == CLAUDE_APP_TITLE && w.desktop.is_some()).collect();
+		let has_window = |s: &Session| s.name.as_deref().is_some_and(|n| windows.iter().any(|w| w.title == n));
+		let mut unplaced = self.sessions.values_mut().filter(|s| s.tool == Tool::Claude && s.visible() && !has_window(s));
+		if let ([window], Some(s), None) = (untitled.as_slice(), unplaced.next(), unplaced.next())
+			&& s.place(window, Evidence::App)
+		{
+			log::info!("Claude {}: placed by the window titled {CLAUDE_APP_TITLE:?}", s.label());
+			any = true;
+		}
+		any
+	}
+
+	/// Remove sessions that look closed, for the refresh key. Returns their
+	/// labels.
+	///
+	/// A closed session does not always send SessionEnd. Sessions that need
+	/// the user or are at work stay whatever the windows say. Of the rest:
+	/// - Claude goes when no window is titled with its name and no untitled
+	///   "Claude" window is on its desktop.
+	/// - Codex goes when no ChatGPT window shows its thread (`codex_threads`,
+	///   read through UI Automation). When that could not be read, all that
+	///   is known is where the windows are (`codex`), and it goes when its
+	///   desktop has no ChatGPT window left, or, with no desktop recorded,
+	///   when nothing has happened in it for `SWEEP_IDLE_MS`.
+	///
+	/// They are marked ended, not dropped: one cleared by mistake comes back
+	/// with its next hook event, name and desktop intact.
+	pub fn sweep(
+		&mut self,
+		now: u64,
+		codex_auto_review: bool,
+		claude: &[WindowInfo],
+		codex: &[WindowInfo],
+		codex_threads: Option<&[WindowInfo]>,
+	) -> Vec<String> {
+		let closed = |s: &Session| {
+			let state = s.shown(now, codex_auto_review).0;
+			let at_work = state.at_work() && !s.is_stale(now);
+			if s.ended.is_some() || state.needs_user() || at_work {
+				return false;
+			}
+			match s.tool {
+				Tool::Claude => {
+					let own = s.name.as_deref().is_some_and(|n| claude.iter().any(|w| w.title == n));
+					let untitled = s.desktop.is_some() && claude.iter().any(|w| w.title == CLAUDE_APP_TITLE && w.desktop == s.desktop);
+					!own && !untitled
+				}
+				Tool::Codex => match (codex_threads, s.name.as_deref(), &s.desktop) {
+					(Some(threads), Some(name), _) => !threads.iter().any(|w| w.title == name),
+					(_, _, Some(desktop)) => !codex.iter().any(|w| w.desktop.as_ref() == Some(desktop)),
+					(_, _, None) => now.saturating_sub(s.last.max(s.since)) > SWEEP_IDLE_MS,
+				},
+			}
+		};
+		let mut gone = Vec::new();
+		for s in self.sessions.values_mut().filter(|s| closed(s)) {
+			gone.push(format!("{:?} {}", s.tool, s.label()));
+			s.end(now);
+		}
+		gone
+	}
+
+	/// Forget sessions, live or ended, that are too old. Returns whether a
+	/// live one went.
+	pub fn prune(&mut self, now: u64) -> bool {
+		let live = |sessions: &HashMap<String, Session>| sessions.values().filter(|s| s.ended.is_none()).count();
+		let before = live(&self.sessions);
+		self.sessions.retain(|_, s| !s.forgotten(now));
+		live(&self.sessions) != before
+	}
+
+	// ---- names, read from disk by `names`
+
+	/// Sessions whose name is due to be read again: the Claude ones as (key,
+	/// transcript, how far it has been read), and whether any Codex one is.
+	pub fn names_due(&self, now: u64) -> (Vec<(String, String, u64)>, bool) {
+		let due = |s: &Session| s.ended.is_none() && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
+		let claude = self
+			.sessions
+			.iter()
+			.filter(|(_, s)| s.tool == Tool::Claude && due(s))
+			.filter_map(|(k, s)| Some((k.clone(), s.transcript.clone()?, s.title_offset)))
+			.collect();
+		let codex = self.sessions.values().any(|s| s.tool == Tool::Codex && due(s));
+		(claude, codex)
+	}
+
+	/// Read every name again at the next chance (the refresh key).
+	pub fn names_due_now(&mut self) {
+		for s in self.sessions.values_mut() {
+			s.name_checked = 0;
+		}
+	}
+
+	/// What was read from a Claude session's transcript: its newest title, if
+	/// one was found, and how far the transcript has been read. Returns
+	/// whether its name changed.
+	pub fn claude_title_read(&mut self, key: &str, title: Option<String>, offset: u64, now: u64) -> bool {
+		let Some(s) = self.sessions.get_mut(key) else { return false };
+		s.name_checked = now;
+		s.title_offset = offset;
+		if title.is_some() && title != s.name {
+			s.name = title;
+			return true;
+		}
+		false
+	}
+
+	/// The Codex thread names, by thread id. The automatic reviewer's threads
+	/// are kept out of sight. Returns whether a name changed.
+	pub fn codex_names_read(&mut self, names: &HashMap<String, String>, now: u64) -> bool {
+		let mut any = false;
+		for s in self.sessions.values_mut().filter(|s| s.tool == Tool::Codex) {
+			s.name_checked = now;
+			if let Some(name) = names.get(&s.id) {
+				let hidden = name == CODEX_REVIEWER;
+				if s.name.as_deref() != Some(name) || s.hidden != hidden {
+					s.name = Some(name.clone());
+					s.hidden = hidden;
+					any = true;
+				}
+			}
+		}
+		any
+	}
+}
+
+/// A prompt was sent: put the session on the desktop of the window it was
+/// most likely typed into, of those in front around then (`recent`).
+fn place_by_prompt(session: &mut Session, event: &Event, recent: &[WindowInfo], others: &[String]) {
+	let tool = session.tool;
+	session.prompted = true;
+	session.name_checked = 0; // a first prompt is when names usually appear
+	// In Background, the prompt is most likely Claude Code waking the
+	// session up when its background work is done: nobody typed it.
+	let busy = matches!(session.state, State::Working | State::Input | State::Background) || !session.asks.is_empty();
+	let held = hook_waits_for_busy_session(tool) && busy && !session.is_stale(event.ts);
+	// The hook comes a moment after the prompt was sent (about 2 s for
+	// Codex), and the user may have clicked another window since, so any
+	// window in front lately that the prompt could have been typed into will
+	// do, the likeliest first.
+	let typed_in = recent.iter().find_map(|w| {
+		let evidence = typed_from(tool, &w.process)?;
+		let desktop = w.desktop.as_deref()?;
+		(!others.contains(&w.title)).then_some((desktop, evidence, w))
+	});
+	let label = session.label();
+	match (typed_in, recent.first()) {
+		(_, Some(front)) if held => {
+			log::info!("{tool:?} {label}: prompt held while busy or sent by Claude Code itself, desktop of {:?} not used", front.title)
+		}
+		(Some((desktop, evidence, window)), _) => {
+			if !session.place(window, evidence) && session.desktop.as_deref() != Some(desktop) {
+				log::info!(
+					"{tool:?} {label}: {:?} {:?} is weaker evidence than what placed it, desktop kept",
+					window.process,
+					window.title
+				);
+			}
+		}
+		(None, Some(front)) => log::info!(
+			"{tool:?} {label}: no window it could be typed into in front lately ({:?} {:?}), desktop not recorded",
+			front.process,
+			front.title
+		),
+		(None, None) => {}
+	}
+}
+
+#[cfg(test)]
+mod tests;

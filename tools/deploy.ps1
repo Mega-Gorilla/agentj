@@ -6,7 +6,7 @@
 #   -ApplyLayout  also write every profile in layout\ (Default.json, AI.json, ...)
 #                 to the Stream Deck; existing files are kept as <name>.json.bak-<time>
 #
-# Exits 1 when a step fails (details in tools\deploy.log). OpenDeck is started
+# Exits 1 when a step fails (details in dist\deploy.log). OpenDeck is started
 # again even then, so a failed deploy does not leave the Stream Deck dead.
 param([switch]$ApplyLayout)
 
@@ -18,7 +18,8 @@ $config = Join-Path $env:APPDATA 'opendeck'
 $installed = Join-Path $config "plugins\$pluginName"
 $opendeckDir = Join-Path $env:LOCALAPPDATA 'OpenDeck'
 $opendeck = Join-Path $opendeckDir 'opendeck.exe'
-$log = Join-Path $PSScriptRoot 'deploy.log'
+$log = Join-Path $root 'dist\deploy.log'
+New-Item -ItemType Directory -Force (Split-Path -Parent $log) | Out-Null
 function Write-Log([string]$m) { Add-Content -LiteralPath $log -Value "$(Get-Date -Format 'HH:mm:ss') $m" -Encoding UTF8 }
 Set-Content -LiteralPath $log -Value "$(Get-Date -Format s) deploy (ApplyLayout=$ApplyLayout)" -Encoding UTF8
 

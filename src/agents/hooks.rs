@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::event::Hook;
+use super::model::Tool;
+use crate::paths;
+
 /// A handler is ours when its command mentions this.
 const MARKER: &str = "agentj-hook";
 
@@ -30,56 +34,68 @@ enum Shell {
 
 /// One agent's hook file and what goes in it.
 struct Target {
+	tool: Tool,
 	name: &'static str,
-	/// Argument telling agentj-hook which agent calls it.
-	arg: &'static str,
 	shell: Shell,
 	file: PathBuf,
-	events: &'static [&'static str],
+	events: &'static [Hook],
 	/// Events the agent runs synchronously whatever the handler says.
-	sync: &'static [&'static str],
+	sync: &'static [Hook],
 	/// What the user still has to do after installing.
 	after: &'static str,
 }
 
-fn home() -> PathBuf {
-	PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default())
-}
+/// The events each agent reports. Changing them changes the hook files, and
+/// Codex then asks the user to approve its hooks again.
+const CLAUDE_EVENTS: &[Hook] = &[
+	Hook::SessionStart,
+	Hook::UserPromptSubmit,
+	Hook::PreToolUse,
+	Hook::PostToolUse,
+	Hook::PostToolUseFailure,
+	Hook::PostToolBatch,
+	Hook::PermissionRequest,
+	Hook::Notification,
+	Hook::Stop,
+	Hook::StopFailure,
+	Hook::SessionEnd,
+];
+const CODEX_EVENTS: &[Hook] = &[
+	Hook::SessionStart,
+	Hook::UserPromptSubmit,
+	Hook::PreToolUse,
+	Hook::PostToolUse,
+	Hook::PermissionRequest,
+	Hook::Stop,
+	Hook::Interrupt,
+	Hook::SessionEnd,
+];
 
 fn targets() -> Vec<Target> {
-	let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"));
 	vec![
 		Target {
+			tool: Tool::Claude,
 			name: "Claude Code",
-			arg: "claude",
 			shell: Shell::Posix,
-			file: home().join(".claude").join("settings.json"),
-			events: &[
-				"SessionStart",
-				"UserPromptSubmit",
-				"PreToolUse",
-				"PostToolUse",
-				"PostToolUseFailure",
-				"PostToolBatch",
-				"PermissionRequest",
-				"Notification",
-				"Stop",
-				"StopFailure",
-				"SessionEnd",
-			],
+			file: paths::claude_home().join("settings.json"),
+			events: CLAUDE_EVENTS,
 			sync: &[],
 			after: "",
 		},
 		Target {
+			tool: Tool::Codex,
 			name: "Codex",
-			arg: "codex",
 			shell: Shell::PowerShell,
-			file: codex_home.join("hooks.json"),
-			events: &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"],
-			sync: &["SessionEnd"], // Codex always runs SessionEnd synchronously
+			file: paths::codex_home().join("hooks.json"),
+			events: CODEX_EVENTS,
+			sync: &[Hook::SessionEnd], // Codex always runs SessionEnd synchronously
 			after: "Approve the hooks in Codex: in the app under Settings > Hooks, in the CLI with /hooks. They do not run until then.",
 		},
 	]
+}
+
+fn names(hooks: &[Hook]) -> Vec<&'static str> {
+	hooks.iter().map(|h| h.name()).collect()
 }
 
 /// The command a hook runs: agentj-hook next to this exe, in `shell`'s
@@ -177,7 +193,8 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 	} else {
 		serde_json::from_str(text).map_err(|e| format!("{} is not valid JSON, left alone: {e}", file.display()))?
 	};
-	let new = merged(old.clone(), command, target.events, target.sync).map_err(|e| format!("{}: {e}, left alone", file.display()))?;
+	let new = merged(old.clone(), command, &names(target.events), &names(target.sync))
+		.map_err(|e| format!("{}: {e}, left alone", file.display()))?;
 	if new == old && before.is_some() {
 		return Ok(Done::unchanged(format!("already up to date ({})", file.display())));
 	}
@@ -192,6 +209,9 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 	}
 	let mut json = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;
 	json.push('\n');
+	// The user's own file: written in place, as it always was, so that it stays
+	// the same file, with all it carries (access rights, encryption, data
+	// streams, owner, links). The backup above is there if the write fails.
 	std::fs::write(file, json).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
 	let what = format!("{} ({})", if command.is_some() { "hooks installed" } else { "hooks removed" }, file.display());
 	Ok(Done { what, changed: true })
@@ -200,14 +220,14 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 /// `--install-hooks` / `--uninstall-hooks`, for the agents named in `only`
 /// ("claude", "codex"), or for both. Prints what it did; false if any failed.
 pub fn run(install: bool, only: &[String]) -> bool {
-	let exe_dir = crate::paths::exe_dir();
+	let exe_dir = paths::exe_dir();
 	if install && !exe_dir.join("agentj-hook.exe").exists() {
 		println!("agentj-hook.exe is not next to this exe ({}); nothing changed.", exe_dir.display());
 		return false;
 	}
 	let mut ok = true;
-	for target in targets().iter().filter(|t| only.is_empty() || only.iter().any(|o| o.eq_ignore_ascii_case(t.arg))) {
-		let command = install.then(|| hook_command(&exe_dir, target.arg, target.shell));
+	for target in targets().iter().filter(|t| only.is_empty() || only.iter().any(|o| Tool::named(o) == Some(t.tool))) {
+		let command = install.then(|| hook_command(&exe_dir, target.tool.name(), target.shell));
 		match apply(target, command.as_deref()) {
 			Ok(done) => {
 				println!("{}: {}", target.name, done.what);
@@ -289,7 +309,10 @@ mod tests {
 		assert_eq!(serde_json::to_string(&merged(settings.clone(), None, &[], &[]).unwrap()).unwrap(), text);
 		// ours goes in after what is there
 		let installed = serde_json::to_string(&merged(settings, Some(CMD), &["Stop"], &[]).unwrap()).unwrap();
-		assert!(installed.starts_with(r#"{"zeta":1,"hooks":{"Stop":[{"hooks":[{"command":"z"}]},{"hooks":[{"type":"command""#), "{installed}");
+		assert!(
+			installed.starts_with(r#"{"zeta":1,"hooks":{"Stop":[{"hooks":[{"command":"z"}]},{"hooks":[{"type":"command""#),
+			"{installed}"
+		);
 		assert!(installed.ends_with(r#""Alpha":[{"hooks":[{"command":"a"}]}]},"alpha":2}"#), "{installed}");
 	}
 
@@ -298,6 +321,52 @@ mod tests {
 		assert!(merged(json!([1, 2]), Some(CMD), &["Stop"], &[]).is_err());
 		assert!(merged(json!({ "hooks": 3 }), Some(CMD), &["Stop"], &[]).is_err());
 		assert!(merged(json!({ "hooks": { "Stop": "x" } }), Some(CMD), &["Stop"], &[]).is_err());
+	}
+
+	#[test]
+	fn the_installed_events_stay_as_the_agents_approved_them() {
+		// Changing these makes Codex ask for approval again: on purpose only.
+		assert_eq!(
+			names(CLAUDE_EVENTS),
+			[
+				"SessionStart",
+				"UserPromptSubmit",
+				"PreToolUse",
+				"PostToolUse",
+				"PostToolUseFailure",
+				"PostToolBatch",
+				"PermissionRequest",
+				"Notification",
+				"Stop",
+				"StopFailure",
+				"SessionEnd"
+			]
+		);
+		assert_eq!(
+			names(CODEX_EVENTS),
+			["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"]
+		);
+	}
+
+	#[test]
+	fn the_events_acted_on_are_exactly_the_events_installed() {
+		// each installed name is read back as the event it was installed as
+		for target in targets() {
+			for &hook in target.events {
+				assert_eq!(Hook::from(hook.name().to_owned()), hook, "{} reads back as another event", hook.name());
+			}
+		}
+		// every event acted on is installed for some agent, and nothing else is
+		let mut installed: Vec<&str> = targets().iter().flat_map(|t| t.events.iter().map(|h| h.name())).collect();
+		installed.sort_unstable();
+		installed.dedup();
+		let mut acted_on: Vec<&str> = Hook::ALL.iter().map(|h| h.name()).collect();
+		acted_on.sort_unstable();
+		let count = acted_on.len();
+		acted_on.dedup();
+		assert_eq!(acted_on.len(), count, "an event is in Hook::ALL twice");
+		assert_eq!(installed, acted_on);
+		assert_eq!(targets().iter().map(|t| t.tool).collect::<Vec<_>>(), Tool::ALL);
 	}
 
 	#[test]

@@ -1,4 +1,5 @@
 /target
 /dist
 /preview.html
+# the deploy log was written here before it moved to dist
 /tools/deploy.log

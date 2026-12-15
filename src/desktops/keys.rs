@@ -11,7 +11,7 @@ use std::sync::Arc;
 use openaction::*;
 
 use super::{Snapshot, Target, get, render};
-use crate::deck::{appeared, describe, forget, ordered, send};
+use crate::deck::{appeared, describe, forget, key_action, ordered, send};
 
 const SLOT: ActionUuid = "io.github.mega-gorilla.agentj.slot";
 const INFO: ActionUuid = "io.github.mega-gorilla.agentj.info";
@@ -31,22 +31,24 @@ fn neighbour(snap: &Snapshot, next: bool) -> Option<(usize, &str)> {
 }
 
 fn slot_index(slots: &[Arc<Instance>], instance: &Instance) -> Option<usize> {
-	slots
-		.iter()
-		.filter(|s| s.device_id == instance.device_id)
-		.position(|s| s.instance_id == instance.instance_id)
+	slots.iter().filter(|s| s.device_id == instance.device_id).position(|s| s.instance_id == instance.instance_id)
 }
-
-/// Desktop names shown in demo mode (`crate::demo`), by position.
-const DEMO_NAMES: [&str; 6] = ["", "web-app", "api", "docs", "mobile", "design"];
 
 /// The desktops as the keys show them: in demo mode, under made-up names.
 fn shown(snap: &Snapshot) -> Snapshot {
 	if !crate::demo::on() {
 		return snap.clone();
 	}
-	let names = (0..snap.count()).map(|i| DEMO_NAMES.get(i).copied().unwrap_or("").to_owned()).collect();
+	let names = (0..snap.count()).map(|i| crate::demo::DESKTOP_NAMES.get(i).copied().unwrap_or("").to_owned()).collect();
 	Snapshot { names, ..snap.clone() }
+}
+
+/// A desktop key: the desktop at `index`, or dark if there is none.
+fn slot_face(snap: &Snapshot, index: usize) -> String {
+	match snap.names.get(index) {
+		Some(name) => render::slot(index, name, index == snap.current),
+		None => crate::render::empty(),
+	}
 }
 
 /// Draw every visible desktop key.
@@ -57,11 +59,7 @@ pub async fn draw(snap: &Snapshot) {
 		let counter = seen_per_device.entry(slot.device_id.clone()).or_insert(0);
 		let index = *counter;
 		*counter += 1;
-		let svg = match snap.names.get(index) {
-			Some(name) => render::slot(index, name, index == snap.current),
-			None => crate::render::empty(),
-		};
-		send(&slot, svg).await;
+		send(&slot, slot_face(snap, index)).await;
 	}
 
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
@@ -81,12 +79,7 @@ pub async fn draw(snap: &Snapshot) {
 /// ours.
 pub fn preview(snap: &Snapshot) -> Vec<String> {
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
-	let mut keys: Vec<String> = (0..10)
-		.map(|i| match snap.names.get(i) {
-			Some(n) => render::slot(i, n, i == snap.current),
-			None => crate::render::empty(),
-		})
-		.collect();
+	let mut keys: Vec<String> = (0..10).map(|i| slot_face(snap, i)).collect();
 	keys.push(render::arrow(false, neighbour(snap, false)));
 	keys.push(render::info(current, snap.count()));
 	keys.push(render::arrow(true, neighbour(snap, true)));
@@ -127,45 +120,23 @@ impl Action for SlotAction {
 }
 
 struct InfoAction;
-#[async_trait]
-impl Action for InfoAction {
+key_action!(InfoAction {
 	const UUID: ActionUuid = INFO;
 	type Settings = serde_json::Value;
-
-	async fn will_appear(&self, _: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		appeared().await;
-		Ok(())
-	}
-
-	async fn will_disappear(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		forget(instance).await;
-		Ok(())
-	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		get().refresh();
 		instance.show_ok().await
 	}
-}
+});
 
 struct StepAction<const NEXT_DIR: bool>;
-#[async_trait]
-impl<const NEXT_DIR: bool> Action for StepAction<NEXT_DIR> {
+key_action!([const NEXT_DIR: bool] StepAction<NEXT_DIR> {
 	const UUID: ActionUuid = if NEXT_DIR { NEXT } else { PREV };
 	type Settings = serde_json::Value;
-
-	async fn will_appear(&self, _: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		appeared().await;
-		Ok(())
-	}
-
-	async fn will_disappear(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		forget(instance).await;
-		Ok(())
-	}
 
 	async fn key_up(&self, _: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		get().switch(if NEXT_DIR { Target::Next } else { Target::Prev });
 		Ok(())
 	}
-}
+});
