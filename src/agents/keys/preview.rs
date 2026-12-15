@@ -59,10 +59,10 @@ pub fn preview() -> Vec<(String, Vec<String>)> {
 const MORE_DESKTOPS: [&str; 4] = ["とても長い日本語のデスクトップの名前", "build", "notes", ""];
 
 /// Made-up desktops and the agents on them, for the Desktop keys' preview
-/// (`desktops::keys::preview`), as if desktop 3 were showing: every state,
-/// states mixed on one desktop, a stalled session, a desktop with Idle alone,
-/// one with an error and 12 sessions of a tool, one working only, and one
-/// with nobody.
+/// (`desktops::keys::preview`), as if desktop 3 were showing; two pages of
+/// five: every state, states mixed on one desktop, a stalled session, a
+/// desktop with Idle alone, one with an error and 12 sessions of a tool, one
+/// working only, and one with nobody.
 pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
 	let names: Vec<String> = crate::demo::DESKTOP_NAMES.iter().chain(&MORE_DESKTOPS).map(|n| (*n).to_owned()).collect();
 	let snap = Snapshot { ids: (0..names.len()).map(|i| format!("D{i}")).collect(), names, current: 2 };
@@ -88,18 +88,25 @@ mod tests {
 	#[test]
 	fn the_desktop_preview_fills_the_layout_and_shows_each_kind_of_desktop() {
 		let (snap, occupants) = super::desktops_sample();
-		let keys = crate::desktops::keys::preview(&snap, &occupants);
-		assert_eq!(keys.len(), 15);
-		let has = |key: usize, text: &str| keys[key].contains(text);
-		// mixed on desktop 2: Approve over Working; stalled on 6; Idle alone on 7
-		assert!(has(1, ">Approve<") && has(5, ">Stalled?<") && has(6, ">Idle<"));
-		// Idle alone is not green, an answer is
-		let green = r##"fill="#15803D""##;
-		assert!(!has(6, green) && has(0, green));
-		// 12 sessions of one tool; working only shows no state name
-		assert!(has(7, ">12<") && has(7, ">Error<") && !has(8, "Working"));
-		// nobody on desktop 10: as it always looked; desktop 3 is framed
-		assert!(!has(9, ">Claude<") && !has(9, ">Codex<") && has(2, "#FF3B30"));
+		let pages: Vec<_> = (0..2).map(|page| crate::desktops::keys::preview(&snap, &occupants, page)).collect();
+		assert!(pages.iter().all(|keys| keys.len() == 15));
+		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
+		// the top row: names only; desktop 3 is framed
+		assert!(has(0, 1, ">web-app<") && !has(0, 1, "<rect x=") && has(0, 2, "#FF3B30"));
+		// under web-app, its approval with a mark
+		assert!(has(0, 6, ">!<"));
+		// on page 2: stalled on 6; Idle alone on 7, not green like an answer
+		assert!(has(1, 5, r##"fill="#27272A""##));
+		assert!(has(1, 6, r##"stroke="#4ADE80""##) && !has(1, 6, r##"fill="#15803D""##));
+		// 12 Codex sessions: three tiles and the rest counted; an error marked
+		assert!(has(1, 7, ">+9<") && has(1, 7, ">×<"));
+		// nobody on desktop 10: no row
+		assert!(!has(1, 9, ">Claude<") && !has(1, 9, ">Codex<"));
+		// the arrows: lit toward a page with a session that needs the user,
+		// dark where there is no page
+		let (lit, dark) = (r##"fill="#7C2D12""##, r##"fill="#0B1120""##);
+		assert!(has(0, 10, dark) && has(0, 12, lit));
+		assert!(has(1, 10, lit) && has(1, 12, dark));
 	}
 
 	#[test]

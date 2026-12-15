@@ -1,7 +1,8 @@
 //! What the AI keys look like.
 
 use super::{State, Tool};
-use crate::desktops::Occupants;
+use crate::desktops::{TILES_PER_ROW, Tile, ToolRow};
+pub use crate::render::page_arrow;
 use crate::render::{HERE, centered, fit, svg};
 
 fn elapsed(ms: u64) -> String {
@@ -66,25 +67,40 @@ fn tool_on(tool: Tool, state: State, stale: bool) -> (&'static str, &'static str
 	if !stale && !state.at_work() { (name, "#FFFFFF") } else { (name, colour) }
 }
 
-/// How the sessions on one desktop show on its Desktop key: how many of each
-/// tool there are, and the most pressing state of them (`top`, with whether
-/// it is stalled). Colours and names as on the AI keys, but for Idle alone:
-/// green stays for an answer to read, so a desktop where every session is
-/// just open is dark, with "Idle" in green.
-pub fn occupants(claude: usize, codex: usize, (state, stale): (State, bool)) -> Occupants {
-	let (background, label, label_colour) = look(state, stale);
-	let (background, label) = match (state, stale) {
-		(State::Idle, false) => ("#1E293B", Some((label, "#4ADE80"))),
-		(State::Working, false) => (background, None),
-		_ => (background, Some((label, label_colour))),
+/// One session as a tile on a Desktop Agents key, in its state's colour on
+/// the AI keys. A dark state gets an edge in its label's colour, so it shows
+/// on the dark key. Idle is dark with a green edge: a green tile is an
+/// answer to read. The states that want the user carry a mark, which tells
+/// Approve and Input apart where the colours are close.
+pub fn tile(state: State, stale: bool) -> Tile {
+	let (background, _, label_colour) = look(state, stale);
+	let mark = match state {
+		_ if stale => None,
+		State::Permission => Some("!"),
+		State::Input => Some("?"),
+		State::Error => Some("×"),
+		State::Done => Some("✓"),
+		_ => None,
 	};
-	// Idle is drawn dark here, so the tool colours read on it.
-	let on = if state == State::Idle { State::Working } else { state };
-	let row = |tool, count| {
-		let (name, colour) = tool_on(tool, on, stale);
-		(name, colour, count)
-	};
-	Occupants { rows: vec![row(Tool::Claude, claude), row(Tool::Codex, codex)], background, label }
+	match (state, mark) {
+		(State::Idle, _) if !stale => Tile { fill: "#0F172A", edge: Some("#4ADE80"), mark: None },
+		(_, Some(mark)) => Tile { fill: background, edge: None, mark: Some((mark, "#FFFFFF")) },
+		_ => Tile { fill: background, edge: Some(label_colour), mark: None },
+	}
+}
+
+/// One tool's row on a Desktop Agents key, from its sessions there, the most
+/// pressing first: a tile each, or with more than fit, one tile fewer and
+/// "+N".
+pub fn tool_row(tool: Tool, sessions: &[(State, bool)]) -> ToolRow {
+	let (name, colour) = tool_name(tool);
+	let shown = if sessions.len() > TILES_PER_ROW { TILES_PER_ROW - 1 } else { sessions.len() };
+	ToolRow {
+		name,
+		colour,
+		tiles: sessions[..shown].iter().map(|&(state, stale)| tile(state, stale)).collect(),
+		more: sessions.len() - shown,
+	}
 }
 
 /// One AI session: tool, desktop number, name, state and how long it has been in it.
@@ -224,22 +240,4 @@ pub fn hide_button() -> String {
 pub fn close_button(caption: &str) -> String {
 	let icon = r##"<path d="M48 32 L96 80 M96 32 L48 80" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"/>"##;
 	button(icon, caption, "#334155")
-}
-
-/// Previous / next page of AI sessions. `target` is (page, pages) it would go
-/// to, if anywhere; orange when a session over there needs the user.
-pub fn page_arrow(next: bool, target: Option<(usize, usize)>, attention: bool) -> String {
-	let glyph = if next { "▶" } else { "◀" };
-	match target {
-		Some((page, pages)) => {
-			let (background, sub) = if attention { ("#7C2D12", "#FDBA74") } else { ("#1E293B", "#94A3B8") };
-			let inner = format!(
-				"{}{}",
-				centered(58.0, 50.0, "#E2E8F0", 400, glyph),
-				centered(112.0, 24.0, sub, 700, &format!("{}/{}", page + 1, pages))
-			);
-			svg(background, &inner)
-		}
-		None => svg("#0B1120", &centered(58.0, 50.0, "#334155", 400, glyph)),
-	}
 }

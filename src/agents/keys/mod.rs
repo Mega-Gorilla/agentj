@@ -122,14 +122,38 @@ fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
 	list
 }
 
-/// How the agents on each desktop show on the Desktop keys, by desktop
-/// index: `None` where no session is. From the same sessions as the AI keys.
+/// How the agents on each desktop show on the Desktop Agents keys, by
+/// desktop index: `None` where no session is. From the same sessions as the
+/// AI keys.
 pub fn occupants(snap: &Snapshot) -> Vec<Option<Occupants>> {
 	occupants_of(&agent_view(snap), snap.count())
 }
 
 fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
-	occupancy::tally(sessions, desktops).into_iter().map(|t| t.top.map(|top| super::render::occupants(t.claude, t.codex, top))).collect()
+	occupancy::tally(sessions, desktops)
+		.into_iter()
+		.map(|t| {
+			(!t.is_empty()).then(|| Occupants {
+				rows: vec![super::render::tool_row(Tool::Claude, &t.claude), super::render::tool_row(Tool::Codex, &t.codex)],
+				attention: t.attention(),
+			})
+		})
+		.collect()
+}
+
+/// A Desktop Agents key was pressed: go to the session on desktop `desktop`
+/// that most needs the user, and bring its window to the front. With nobody
+/// there, just go to the desktop.
+pub fn go_to_agents_on(desktop: usize) {
+	let sessions = agent_view(&desktops::get().snapshot());
+	match occupancy::most_pressing(&sessions, desktop) {
+		Some(i) => {
+			let (view, _) = &sessions[i];
+			log::info!("desktop agents key: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
+			jump_to(view, desktop);
+		}
+		None => desktops::get().switch(Target::Index(desktop)),
+	}
 }
 
 /// One device's AI Session keys and the page they show.

@@ -1,37 +1,107 @@
 //! The desktop keys:
-//! - Desktop (slot): slot keys on a device are numbered in reading order
-//!   (row, then column). Slot N switches to desktop N. Slots beyond the number
-//!   of desktops go dark, so the keys follow desktops being added or removed.
-//! - Desktop Info: "current / total" and the current name. Press to re-read.
+//! - Desktop (slot): a device's Desktop keys, in reading order (row, then
+//!   column), show a page of desktops, as many as there are keys. Press to
+//!   switch to that desktop. Keys beyond the last desktop go dark, so the
+//!   keys follow desktops being added or removed.
+//! - Desktop Agents: the k-th of them shows the sessions on the desktop of the
+//!   k-th Desktop key, a tile each (drawn from what the agent part hands
+//!   over, `Occupants`). Press to go to the one that most needs the user.
+//! - Desktop Page Previous / Next: turn the page. Dark where there is no page
+//!   that way; orange when a desktop that way has a session waiting for the
+//!   user. Switching desktops in Windows turns to the page that shows it.
+//! - Desktop Info: "current / total" and the current name. Press to re-read,
+//!   and to go back to the page of the current desktop.
 //! - Previous / Next desktop.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use openaction::*;
 
+use super::paging::Page;
 use super::{Occupants, Snapshot, Target, get, render};
-use crate::deck::{appeared, describe, forget, key_action, ordered, send};
+use crate::deck::{appeared, describe, forget, key_action, ordered, redraw_all, send};
 
 const SLOT: ActionUuid = "io.github.mega-gorilla.agentj.slot";
+const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.slotagents";
 const INFO: ActionUuid = "io.github.mega-gorilla.agentj.info";
 const PREV: ActionUuid = "io.github.mega-gorilla.agentj.prev";
 const NEXT: ActionUuid = "io.github.mega-gorilla.agentj.next";
+const PAGE_PREV: ActionUuid = "io.github.mega-gorilla.agentj.deskpageprev";
+const PAGE_NEXT: ActionUuid = "io.github.mega-gorilla.agentj.deskpagenext";
 
 pub async fn register() {
 	register_action(SlotAction).await;
+	register_action(AgentsAction).await;
 	register_action(InfoAction).await;
 	register_action(StepAction::<false>).await;
 	register_action(StepAction::<true>).await;
+	register_action(PageAction::<false>).await;
+	register_action(PageAction::<true>).await;
+}
+
+/// The page of desktops each device shows. Behind a plain mutex: never held
+/// across an `.await`.
+#[derive(Default)]
+struct Paging {
+	/// Pages turned by hand, by device. A device not here shows the page of
+	/// the current desktop.
+	turned: HashMap<String, usize>,
+	/// The current desktop when the pages were last drawn.
+	followed: Option<usize>,
+}
+
+static PAGING: LazyLock<Mutex<Paging>> = LazyLock::new(Default::default);
+
+fn paging() -> std::sync::MutexGuard<'static, Paging> {
+	PAGING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Every device's Desktop keys and Desktop Agents keys, in reading order.
+#[derive(Default)]
+struct DeviceKeys {
+	slots: Vec<Arc<Instance>>,
+	agents: Vec<Arc<Instance>>,
+}
+
+impl DeviceKeys {
+	/// Desktops on a page: one per Desktop key, or failing those, per Desktop
+	/// Agents key.
+	fn page_size(&self) -> usize {
+		if self.slots.is_empty() { self.agents.len() } else { self.slots.len() }
+	}
+}
+
+async fn device_keys() -> HashMap<String, DeviceKeys> {
+	let mut devices: HashMap<String, DeviceKeys> = HashMap::new();
+	for slot in ordered(SLOT).await {
+		devices.entry(slot.device_id.clone()).or_default().slots.push(slot);
+	}
+	for key in ordered(AGENTS).await {
+		devices.entry(key.device_id.clone()).or_default().agents.push(key);
+	}
+	devices
+}
+
+/// The page `device` shows, with `size` desktops a page.
+fn page_on(device: &str, size: usize, snap: &Snapshot) -> Page {
+	let wanted = paging().turned.get(device).copied().unwrap_or(Page::of(size, snap.current));
+	Page::new(size, snap.count(), wanted)
+}
+
+/// The page shown on `instance`'s device, and the position of `instance`
+/// among that device's keys of action `uuid`.
+async fn place(instance: &Instance, uuid: ActionUuid, snap: &Snapshot) -> (Page, Option<usize>) {
+	let devices = device_keys().await;
+	let Some(keys) = devices.get(&instance.device_id) else { return (Page::new(0, snap.count(), 0), None) };
+	let own = if uuid == SLOT { &keys.slots } else { &keys.agents };
+	let k = own.iter().position(|s| s.instance_id == instance.instance_id);
+	(page_on(&instance.device_id, keys.page_size(), snap), k)
 }
 
 fn neighbour(snap: &Snapshot, next: bool) -> Option<(usize, &str)> {
 	let index = if next { snap.current.checked_add(1)? } else { snap.current.checked_sub(1)? };
 	snap.names.get(index).map(|n| (index, n.as_str()))
-}
-
-fn slot_index(slots: &[Arc<Instance>], instance: &Instance) -> Option<usize> {
-	slots.iter().filter(|s| s.device_id == instance.device_id).position(|s| s.instance_id == instance.instance_id)
 }
 
 /// The desktops as the keys show them: in demo mode, under made-up names.
@@ -43,25 +113,49 @@ fn shown(snap: &Snapshot) -> Snapshot {
 	Snapshot { names, ..snap.clone() }
 }
 
-/// A desktop key: the desktop at `index`, with the agents on it, or dark if
-/// there is no such desktop.
-fn slot_face(snap: &Snapshot, index: usize, occupants: &[Option<Occupants>]) -> String {
+/// A desktop key: the desktop at `index`, or dark if there is no such desktop.
+fn slot_face(snap: &Snapshot, index: usize) -> String {
 	match snap.names.get(index) {
-		Some(name) => render::slot(index, name, index == snap.current, occupants.get(index).and_then(Option::as_ref)),
+		Some(name) => render::slot(index, name, index == snap.current),
 		None => crate::render::empty(),
 	}
+}
+
+/// A Desktop Agents key: the agents on desktop `index`, or dark if there is
+/// no such desktop.
+fn agents_face(snap: &Snapshot, index: usize, occupants: &[Option<Occupants>]) -> String {
+	if index < snap.count() { render::agents(occupants.get(index).and_then(Option::as_ref)) } else { crate::render::empty() }
+}
+
+fn page_arrow(next: bool, page: &Page, occupants: &[Option<Occupants>]) -> String {
+	let attention: Vec<bool> = occupants.iter().map(|o| o.as_ref().is_some_and(|o| o.attention)).collect();
+	let target = if page.size == 0 { None } else { page.step(next).map(|to| (to, page.pages)) };
+	crate::render::page_arrow(next, target, page.attention_toward(next, &attention))
 }
 
 /// Draw every visible desktop key. `occupants` are the agents on each
 /// desktop, by index (`agents::keys::occupants`).
 pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 	let snap = &shown(snap);
-	let mut seen_per_device: HashMap<String, usize> = HashMap::new();
-	for slot in ordered(SLOT).await {
-		let counter = seen_per_device.entry(slot.device_id.clone()).or_insert(0);
-		let index = *counter;
-		*counter += 1;
-		send(&slot, slot_face(snap, index, occupants)).await;
+	{
+		// Windows went to another desktop: every device turns to its page.
+		let mut paging = paging();
+		if paging.followed != Some(snap.current) {
+			paging.turned.clear();
+			paging.followed = Some(snap.current);
+		}
+	}
+	let devices = device_keys().await;
+	let mut pages: HashMap<&str, Page> = HashMap::new();
+	for (id, keys) in &devices {
+		let page = page_on(id, keys.page_size(), snap);
+		pages.insert(id, page);
+		for (k, slot) in keys.slots.iter().enumerate() {
+			send(slot, slot_face(snap, page.desktop(k))).await;
+		}
+		for (k, key) in keys.agents.iter().enumerate() {
+			send(key, agents_face(snap, page.desktop(k), occupants)).await;
+		}
 	}
 
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
@@ -74,17 +168,26 @@ pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 	for key in visible_instances(NEXT).await {
 		send(&key, render::arrow(true, neighbour(snap, true))).await;
 	}
+	for (uuid, next) in [(PAGE_PREV, false), (PAGE_NEXT, true)] {
+		for key in visible_instances(uuid).await {
+			// a device with arrows but no Desktop key: nowhere to turn to
+			let page = pages.get(key.device_id.as_str()).copied().unwrap_or(Page::new(0, snap.count(), 0));
+			send(&key, page_arrow(next, &page, occupants)).await;
+		}
+	}
 }
 
-/// The suggested 3x5 layout (`layout/Default.json`) as it would look now, for
-/// `--selftest`: 10 slots, then prev / info / next and two keys that are not
-/// ours.
-pub fn preview(snap: &Snapshot, occupants: &[Option<Occupants>]) -> Vec<String> {
+/// The suggested 3x5 layout (`layout/Default.json`) showing page `page`, for
+/// `--selftest`: five Desktop keys, the five Desktop Agents keys under them,
+/// then page ◀ / info / page ▶ and two keys that are not ours.
+pub fn preview(snap: &Snapshot, occupants: &[Option<Occupants>], page: usize) -> Vec<String> {
+	let page = Page::new(5, snap.count(), page);
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
-	let mut keys: Vec<String> = (0..10).map(|i| slot_face(snap, i, occupants)).collect();
-	keys.push(render::arrow(false, neighbour(snap, false)));
+	let mut keys: Vec<String> = (0..5).map(|k| slot_face(snap, page.desktop(k))).collect();
+	keys.extend((0..5).map(|k| agents_face(snap, page.desktop(k), occupants)));
+	keys.push(page_arrow(false, &page, occupants));
 	keys.push(render::info(current, snap.count()));
-	keys.push(render::arrow(true, neighbour(snap, true)));
+	keys.push(page_arrow(true, &page, occupants));
 	keys.push(crate::render::empty());
 	keys.push(crate::render::empty());
 	keys
@@ -112,22 +215,42 @@ impl Action for SlotAction {
 	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let slots = ordered(SLOT).await;
-		match slot_index(&slots, instance) {
-			Some(i) if i < get().snapshot().count() => get().switch(Target::Index(i)),
+		let snap = get().snapshot();
+		match place(instance, SLOT, &snap).await {
+			(page, Some(k)) if page.desktop(k) < snap.count() => get().switch(Target::Index(page.desktop(k))),
 			_ => instance.show_alert().await?,
 		}
 		Ok(())
 	}
 }
 
+/// The sessions on the desktop of the Desktop key above. Like the Desktop
+/// keys, not redrawn as they go (`key_action!` only forgets them).
+struct AgentsAction;
+key_action!(AgentsAction {
+	const UUID: ActionUuid = AGENTS;
+	type Settings = serde_json::Value;
+
+	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		let snap = get().snapshot();
+		match place(instance, AGENTS, &snap).await {
+			(page, Some(k)) if page.desktop(k) < snap.count() => crate::deck::go_to_agents_on(page.desktop(k)),
+			_ => instance.show_alert().await?,
+		}
+		Ok(())
+	}
+});
+
 struct InfoAction;
 key_action!(InfoAction {
 	const UUID: ActionUuid = INFO;
 	type Settings = serde_json::Value;
 
+	/// Re-read the desktops, and turn back to the page of the current one.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		get().refresh();
+		paging().turned.remove(&instance.device_id);
+		redraw_all().await;
 		instance.show_ok().await
 	}
 });
@@ -139,6 +262,27 @@ key_action!([const NEXT_DIR: bool] StepAction<NEXT_DIR> {
 
 	async fn key_up(&self, _: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		get().switch(if NEXT_DIR { Target::Next } else { Target::Prev });
+		Ok(())
+	}
+});
+
+/// Previous / next page of desktops. Windows stays on its desktop.
+struct PageAction<const NEXT_DIR: bool>;
+key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
+	const UUID: ActionUuid = if NEXT_DIR { PAGE_NEXT } else { PAGE_PREV };
+	type Settings = serde_json::Value;
+
+	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		let snap = get().snapshot();
+		let size = device_keys().await.get(&instance.device_id).map_or(0, DeviceKeys::page_size);
+		let page = page_on(&instance.device_id, size, &snap);
+		if size > 0
+			&& let Some(to) = page.step(NEXT_DIR)
+		{
+			log::info!("desktop page {} / {}", to + 1, page.pages);
+			paging().turned.insert(instance.device_id.clone(), to);
+			redraw_all().await;
+		}
 		Ok(())
 	}
 });

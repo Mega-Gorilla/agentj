@@ -111,6 +111,13 @@ macro_rules! key_action {
 }
 pub(crate) use key_action;
 
+/// A Desktop Agents key was pressed: go to the session on desktop `desktop`
+/// that most needs the user. Here so that the desktop part, which knows
+/// nothing of sessions, need not call the agent part.
+pub fn go_to_agents_on(desktop: usize) {
+	crate::agents::keys::go_to_agents_on(desktop);
+}
+
 pub async fn redraw_all() {
 	redraw(false).await;
 }

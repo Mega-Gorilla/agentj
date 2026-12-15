@@ -65,6 +65,25 @@ pub fn centered(y: f32, size: f32, fill: &str, weight: u16, text: &str) -> Strin
 /// also reads on the orange and red backgrounds. Drawn over a key.
 pub const HERE: &str = r##"<rect x="3.5" y="3.5" width="137" height="137" rx="10" fill="none" stroke="#FF3B30" stroke-width="7"/><rect x="7.75" y="7.75" width="128.5" height="128.5" rx="7" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>"##;
 
+/// Previous / next page of keys (AI sessions, or desktops). `target` is
+/// (page, pages) it would go to, if anywhere; orange when a session over
+/// there needs the user.
+pub fn page_arrow(next: bool, target: Option<(usize, usize)>, attention: bool) -> String {
+	let glyph = if next { "▶" } else { "◀" };
+	match target {
+		Some((page, pages)) => {
+			let (background, sub) = if attention { ("#7C2D12", "#FDBA74") } else { ("#1E293B", "#94A3B8") };
+			let inner = format!(
+				"{}{}",
+				centered(58.0, 50.0, "#E2E8F0", 400, glyph),
+				centered(112.0, 24.0, sub, 700, &format!("{}/{}", page + 1, pages))
+			);
+			svg(background, &inner)
+		}
+		None => svg("#0B1120", &centered(58.0, 50.0, "#334155", 400, glyph)),
+	}
+}
+
 /// A key with nothing behind it.
 pub fn empty() -> String {
 	svg("#000000", "")
