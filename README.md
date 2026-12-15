@@ -30,8 +30,8 @@ is over, but a background command or subagent it started is still running). Code
 ![The Desktop profile: a row of desktop keys, under each the sessions on that desktop as coloured tiles, and page previous / current / page next](docs/screenshot-desktops.png)
 
 *The Desktop profile. The top row is the virtual desktops, the red frame the one you are on; under each, its sessions,
-Claude Code above Codex, one tile each in the colour of its state. The ▶ key is orange because a desktop on the next
-page has a session waiting for you.*
+Claude Code above Codex, one tile each in the colour of its state (`!` waits for your approval, `?` for your input,
+`✓` has answered). ▶ turns to the next page of desktops, and turns orange when a session there needs you.*
 
 (Both pictures are from OpenDeck's window, with made-up session and desktop names.)
 
