@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use openaction::{ActionUuid, Instance, InstanceId, visible_instances};
 
 use self::face::{Faces, Overlay, Scene};
-use self::list::{Drawn, Lists, Pick};
+use self::list::{Drawn, Lists};
 use self::screen::{Presses, Screen};
 use super::layout::DevicePage;
 use super::{Tool, View, prefs};
@@ -46,7 +46,7 @@ mod preview;
 mod screen;
 
 pub use self::actions::register;
-pub use self::list::KeyUp;
+pub use self::list::{KeyUp, Settling};
 pub use self::preview::{desktops_sample, list_sample, preview, refresh_sample};
 pub use self::screen::{IDLE, LONG_PRESS, Release};
 
@@ -201,10 +201,39 @@ pub fn desktop_agents_down(device: &str, key: &str) -> u64 {
 	keys().presses.agents_down(device, key)
 }
 
-/// `screen::LONG_PRESS` after a Desktop Agents key went down: whether it is
-/// still that press, now a hold.
-pub fn desktop_agents_held(device: &str, key: &str, press: u64) -> bool {
-	keys().presses.agents_held(device, key, press)
+/// What `LONG_PRESS` after a Desktop Agents key went down came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+	/// It is no longer that press: let go, another key pressed there, or the
+	/// profile left.
+	Not,
+	/// A hold, and the list is open.
+	Opened,
+	/// A hold, but no list: the desktop has gone, or nobody is on it.
+	Nothing,
+}
+
+/// `screen::LONG_PRESS` after Desktop Agents key `key` of `device` went down
+/// as press `press`, over the desktop with GUID `desktop`: if it is still
+/// that press, now a hold, open the list of the sessions there, closing a
+/// detail screen open on that device. In one go, so that the profile leaving
+/// the device (`leave_list`) comes before or after, never between.
+pub fn hold_desktop_agents(device: &str, key: &str, press: u64, desktop: Option<&str>) -> Hold {
+	let snap = desktops::get().snapshot();
+	let sessions = agent_view(&snap);
+	let mut keys = keys();
+	if !keys.presses.agents_held(device, key, press) {
+		return Hold::Not;
+	}
+	let now = Instant::now();
+	if !desktop.is_some_and(|d| keys.lists.open(device, d, &snap, &sessions, now)) {
+		return Hold::Nothing;
+	}
+	if keys.screen.detail_on(device, now) {
+		keys.screen = Screen::Keys;
+	}
+	log::info!("desktop agents key held: list on {device}");
+	Hold::Opened
 }
 
 /// A Desktop Agents key went up: a press, the end of a hold, or neither.
@@ -212,40 +241,24 @@ pub fn desktop_agents_up(device: &str, key: &str) -> Release {
 	keys().presses.agents_up(device, key)
 }
 
-/// A Desktop Agents key was held: open the list of the sessions on the
-/// desktop with GUID `desktop` on `device`, closing a detail screen open
-/// there. Returns false, opening nothing, when that desktop has gone or
-/// nobody is on it.
-pub fn open_list(device: &str, desktop: &str) -> bool {
-	let snap = desktops::get().snapshot();
-	let sessions = agent_view(&snap);
-	let mut keys = keys();
-	let now = Instant::now();
-	if !keys.lists.open(device, desktop, &snap, &sessions, now) {
-		return false;
-	}
-	if keys.screen.detail_on(device, now) {
-		keys.screen = Screen::Keys;
-	}
-	log::info!("desktop agents key held: list on {device}");
-	true
-}
-
 /// The list on `device` closes (Close).
 pub fn close_list(device: &str) {
 	keys().lists.close(device);
 }
 
-/// The Desktops profile left `device`: its list closes.
+/// The Desktops profile left `device`: its list closes, and a Desktop Agents
+/// key held there opens none.
 pub fn leave_list(device: &str) {
-	keys().lists.leave(device);
+	let mut keys = keys();
+	keys.lists.leave(device);
+	keys.presses.agents_cancel(device);
 }
 
-/// Key `key` of `device`'s Desktops profile went down: on an open list, the
-/// press is the list's, and the list stays open for another `IDLE`. Returns
-/// whether it is.
-pub fn list_key_down(device: &str, key: &str) -> bool {
-	keys().lists.key_down(device, key, Instant::now())
+/// Key `key` of `device`'s Desktops profile, at `position` among its keys
+/// for a list if one of those, went down: on an open list, the press is the
+/// list's, and the list stays open for another `IDLE`. Returns whether it is.
+pub fn list_key_down(device: &str, key: &str, position: Option<usize>) -> bool {
+	keys().lists.key_down(device, key, position, Instant::now())
 }
 
 /// Key `key` of `device`'s Desktops profile went up: what that does.
@@ -253,20 +266,19 @@ pub fn list_key_up(device: &str, key: &str) -> KeyUp {
 	keys().lists.key_up(device, key)
 }
 
-/// The key at `position` of the list on `device` was pressed: go to the
-/// session it shows and close the list. A dark key, or one whose session
-/// has left, does nothing.
-pub fn press_list(device: &str, position: usize) {
+/// A key of the list on `device` showing session `session` was pressed: go
+/// to that session and close the list, if it is still on the list's
+/// desktop.
+pub fn press_list(device: &str, session: &str) {
 	let snap = desktops::get().snapshot();
 	let sessions = agent_view(&snap);
 	let mut keys = keys();
-	if let Pick::Session(i) = keys.lists.pick(device, position, &snap, &sessions) {
-		keys.lists.close(device);
-		drop(keys);
-		let (view, desktop) = &sessions[i];
-		log::info!("list: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
-		jump_to(view, *desktop);
-	}
+	let Some(i) = keys.lists.find(device, session, &snap, &sessions) else { return };
+	keys.lists.close(device);
+	drop(keys);
+	let (view, desktop) = &sessions[i];
+	log::info!("list: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
+	jump_to(view, *desktop);
 }
 
 /// A page arrow on `device` was pressed while a list is open: turn the
@@ -275,17 +287,25 @@ pub fn turn_list(device: &str, next: bool) {
 	keys().lists.turn(device, next);
 }
 
+/// A redraw has drawn every key: what it drew of the lists is what their keys
+/// show (`list::Lists::settle`). `settling` is from `lists`.
+pub fn lists_drawn(settling: &Settling) {
+	keys().lists.settle(settling);
+}
+
 /// What the open lists show, by device, for a redraw: `sizes` gives each
 /// device's keys for a list (`desktops::keys::list_sizes`). Lists whose
-/// desktop or sessions have all gone, or left alone for `IDLE`, close here,
-/// and what each list's keys show is kept for its presses.
-pub fn lists(snap: &Snapshot, shown: &Shown, sizes: &HashMap<String, usize>) -> HashMap<String, ListFaces> {
+/// desktop or sessions have all gone, or left alone for `IDLE`, close here.
+/// With the devices whose keys this redraw changes: once it has drawn them,
+/// pass that to `lists_drawn`.
+pub fn lists(snap: &Snapshot, shown: &Shown, sizes: &HashMap<String, usize>) -> (HashMap<String, ListFaces>, Settling) {
 	let sessions = shown.0.as_slice();
 	let now = Instant::now();
 	let mut keys = keys();
 	let open = keys.lists.update(snap, sessions, now);
 	let scene = Scene { sessions, snap, now: now_ms(), prefs: prefs::get(), swept: None };
-	open.into_iter()
+	let faces = open
+		.into_iter()
 		.map(|(device, list)| {
 			let size = sizes.get(&device).copied().unwrap_or(0);
 			let pages = list.pages(size);
@@ -294,11 +314,12 @@ pub fn lists(snap: &Snapshot, shown: &Shown, sizes: &HashMap<String, usize>) -> 
 				l.page
 			});
 			let ids = list.page(page, size).into_iter().map(|pick| pick.map(|i| sessions[i].0.id.clone())).collect();
-			keys.lists.drawn(&device, Drawn { keys: ids, pages });
+			keys.lists.draw(&device, Drawn { keys: ids, pages });
 			let faces = face::list_faces(&scene, &list, page, size);
 			(device, faces)
 		})
-		.collect()
+		.collect();
+	(faces, keys.lists.settling())
 }
 
 /// One device's AI Session keys and the page they show.

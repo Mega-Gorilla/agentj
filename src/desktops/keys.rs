@@ -30,7 +30,7 @@ use openaction::*;
 
 use super::paging::Page;
 use super::{ListFaces, Occupants, Snapshot, Target, get, render};
-use crate::deck::{self, KeyUp, Release, appeared, describe, forget, key_action, ordered, redraw_all, send};
+use crate::deck::{self, Hold, KeyUp, Release, appeared, describe, forget, key_action, ordered, redraw_all, send};
 
 const SLOT: ActionUuid = "io.github.mega-gorilla.agentj.slot";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.slotagents";
@@ -269,13 +269,13 @@ impl Action for SlotAction {
 	}
 
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		deck::list_key_down(&instance.device_id, &instance.instance_id, list_place(instance).await);
 		Ok(())
 	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		match deck::list_key_up(&instance.device_id, &instance.instance_id) {
-			KeyUp::List => return press_list(instance).await,
+			KeyUp::List(session) => return press_list(instance, session).await,
 			KeyUp::Nothing => return Ok(()),
 			KeyUp::Usual => {}
 		}
@@ -289,12 +289,13 @@ impl Action for SlotAction {
 }
 
 /// A press of `instance`, one of its device's keys for a list, on the list
-/// open there (`deck::press_list`).
-async fn press_list(instance: &Instance) -> OpenActionResult<()> {
-	if let Some(k) = list_place(instance).await {
-		deck::press_list(&instance.device_id, k);
+/// open there, its key showing `session` as it went down (`deck::press_list`).
+/// A dark key does nothing.
+async fn press_list(instance: &Instance, session: Option<String>) -> OpenActionResult<()> {
+	if let Some(session) = session {
+		deck::press_list(&instance.device_id, &session);
+		redraw_all().await;
 	}
-	redraw_all().await;
 	Ok(())
 }
 
@@ -323,7 +324,7 @@ impl Action for AgentsAction {
 	/// the key is the list's.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
-		if deck::list_key_down(&device, &key) {
+		if deck::list_key_down(&device, &key, list_place(instance).await) {
 			return Ok(());
 		}
 		let snap = get().snapshot();
@@ -334,12 +335,13 @@ impl Action for AgentsAction {
 		let press = deck::desktop_agents_down(&device, &key);
 		tokio::spawn(async move {
 			tokio::time::sleep(deck::LONG_PRESS).await;
-			if !deck::desktop_agents_held(&device, &key, press) {
-				return;
-			}
-			if desktop.as_deref().is_some_and(|d| deck::open_list(&device, d)) {
-				redraw_all().await;
-				return;
+			match deck::hold_desktop_agents(&device, &key, press, desktop.as_deref()) {
+				Hold::Not => return,
+				Hold::Opened => {
+					redraw_all().await;
+					return;
+				}
+				Hold::Nothing => {}
 			}
 			log::info!("desktop agents key held: no list (no desktop there any more, or nobody on it)");
 			let devices = device_keys().await;
@@ -355,7 +357,7 @@ impl Action for AgentsAction {
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		let release = deck::desktop_agents_up(&instance.device_id, &instance.instance_id);
 		match deck::list_key_up(&instance.device_id, &instance.instance_id) {
-			KeyUp::List => return press_list(instance).await,
+			KeyUp::List(session) => return press_list(instance, session).await,
 			KeyUp::Nothing => return Ok(()),
 			KeyUp::Usual if release != Release::Short => return Ok(()),
 			KeyUp::Usual => {}
@@ -377,7 +379,7 @@ key_action!(InfoAction {
 	/// With a list open, it shows the listed desktop, and a press keeps the
 	/// list open for another while.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		deck::list_key_down(&instance.device_id, &instance.instance_id, None);
 		Ok(())
 	}
 
@@ -400,7 +402,7 @@ key_action!([const NEXT_DIR: bool] StepAction<NEXT_DIR> {
 
 	/// Dark while a list is open, and does nothing.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		deck::list_key_down(&instance.device_id, &instance.instance_id, None);
 		Ok(())
 	}
 
@@ -421,13 +423,13 @@ key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
 
 	/// With a list open, the list's page.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		deck::list_key_down(&instance.device_id, &instance.instance_id, None);
 		Ok(())
 	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		match deck::list_key_up(&instance.device_id, &instance.instance_id) {
-			KeyUp::List => {
+			KeyUp::List(_) => {
 				deck::turn_list(&instance.device_id, NEXT_DIR);
 				redraw_all().await;
 				return Ok(());

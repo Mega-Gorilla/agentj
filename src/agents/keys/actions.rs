@@ -212,13 +212,13 @@ key_action!(RefreshAction {
 
 	/// On a device showing a held Desktop Agents key's list, it is Close.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		crate::deck::list_key_down(&instance.device_id, &instance.instance_id);
+		crate::deck::list_key_down(&instance.device_id, &instance.instance_id, None);
 		Ok(())
 	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		match super::list_key_up(&instance.device_id, &instance.instance_id) {
-			KeyUp::List => {
+			KeyUp::List(_) => {
 				super::close_list(&instance.device_id);
 				redraw_all().await;
 				return Ok(());

@@ -121,28 +121,24 @@ pub fn go_to_agents_on(desktop: usize) {
 // The list a held Desktop Agents key opens over a device's Desktops keys
 // (`agents::keys::list`). A device's keys for it are its Desktop keys, then
 // its Desktop Agents keys; `position` counts in that order.
-pub use crate::agents::keys::{KeyUp, LONG_PRESS, Release};
+pub use crate::agents::keys::{Hold, KeyUp, LONG_PRESS, Release};
 
 pub fn desktop_agents_down(device: &str, key: &str) -> u64 {
 	crate::agents::keys::desktop_agents_down(device, key)
 }
 
-pub fn desktop_agents_held(device: &str, key: &str, press: u64) -> bool {
-	crate::agents::keys::desktop_agents_held(device, key, press)
+/// `LONG_PRESS` after a Desktop Agents key went down over the desktop with
+/// GUID `desktop`: if still that press, open the list of that desktop.
+pub fn hold_desktop_agents(device: &str, key: &str, press: u64, desktop: Option<&str>) -> Hold {
+	let hold = crate::agents::keys::hold_desktop_agents(device, key, press, desktop);
+	if hold == Hold::Opened {
+		redraw_when_list_idle();
+	}
+	hold
 }
 
 pub fn desktop_agents_up(device: &str, key: &str) -> Release {
 	crate::agents::keys::desktop_agents_up(device, key)
-}
-
-/// Open the list of the desktop with GUID `desktop` on `device`; false when
-/// that desktop has gone or nobody is on it.
-pub fn open_list(device: &str, desktop: &str) -> bool {
-	let opened = crate::agents::keys::open_list(device, desktop);
-	if opened {
-		redraw_when_list_idle();
-	}
-	opened
 }
 
 /// The Desktops profile left `device`: its list closes.
@@ -150,10 +146,11 @@ pub fn leave_list(device: &str) {
 	crate::agents::keys::leave_list(device);
 }
 
-/// Key `key` of `device` went down: whether on an open list, and so the
-/// list's press. That keeps the list open for another `IDLE`.
-pub fn list_key_down(device: &str, key: &str) -> bool {
-	let on_list = crate::agents::keys::list_key_down(device, key);
+/// Key `key` of `device` went down (at `position` among its keys for a list,
+/// if one of those): whether on an open list, and so the list's press. That
+/// keeps the list open for another `IDLE`.
+pub fn list_key_down(device: &str, key: &str, position: Option<usize>) -> bool {
+	let on_list = crate::agents::keys::list_key_down(device, key, position);
 	if on_list {
 		redraw_when_list_idle();
 	}
@@ -164,8 +161,9 @@ pub fn list_key_up(device: &str, key: &str) -> KeyUp {
 	crate::agents::keys::list_key_up(device, key)
 }
 
-pub fn press_list(device: &str, position: usize) {
-	crate::agents::keys::press_list(device, position);
+/// A key of the list on `device` showing `session` was pressed.
+pub fn press_list(device: &str, session: &str) {
+	crate::agents::keys::press_list(device, session);
 }
 
 pub fn turn_list(device: &str, next: bool) {
@@ -198,7 +196,9 @@ pub async fn redraw(resend: bool) {
 	let snap = if demo { crate::demo::snapshot(&real) } else { real };
 	let shown = crate::agents::keys::shown(&snap, demo);
 	let occupants = crate::agents::keys::occupants(&shown, snap.count());
-	let lists = crate::agents::keys::lists(&snap, &shown, &crate::desktops::keys::list_sizes().await);
+	let (lists, settling) = crate::agents::keys::lists(&snap, &shown, &crate::desktops::keys::list_sizes().await);
 	crate::desktops::keys::draw(&snap, &occupants, &lists).await;
 	crate::agents::keys::draw(&snap, &shown).await;
+	// every key drawn: a list's keys mean what this redraw drew on them
+	crate::agents::keys::lists_drawn(&settling);
 }

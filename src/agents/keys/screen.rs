@@ -191,6 +191,12 @@ impl Presses {
 		}
 	}
 
+	/// The profile left `device`: a press of a Desktop Agents key there turns
+	/// into no hold.
+	pub fn agents_cancel(&mut self, device: &str) {
+		self.agents.remove(device);
+	}
+
 	/// Desktop Agents key `key` of `device` went up. The press of another key
 	/// there is left as it is.
 	pub fn agents_up(&mut self, device: &str, key: &str) -> Release {
@@ -251,6 +257,13 @@ mod tests {
 		assert_eq!(presses.agents_up("A", "k"), Release::Stray);
 		assert_eq!(presses.agents_up("A", "j"), Release::Short);
 		assert_eq!(presses.agents_up("A", "j"), Release::Stray);
+		// the profile left A during a press: no hold, and B's press stays
+		let a = presses.agents_down("A", "k");
+		let b = presses.agents_down("B", "k");
+		presses.agents_cancel("A");
+		assert!(!presses.agents_held("A", "k", a));
+		assert_eq!(presses.agents_up("A", "k"), Release::Stray);
+		assert!(presses.agents_held("B", "k", b));
 	}
 
 	#[test]
