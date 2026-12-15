@@ -156,24 +156,6 @@ impl Tracker {
 			.collect()
 	}
 
-	/// Join the sessions saved earlier, which could not be read until now, to
-	/// those that came meanwhile. A session in both is the one that came, with
-	/// what was saved about it that it does not know yet (its name, its
-	/// desktop...), as if it had been resumed from the list; what happened to
-	/// it meanwhile (its events, being hidden or cleared away) stays. Sessions
-	/// past keeping at `now` are then let go, as `sweep` does.
-	pub fn recover(&mut self, saved: HashMap<String, Session>, now: u64) {
-		for (key, saved) in saved {
-			match self.sessions.get_mut(&key) {
-				Some(session) => session.take_saved(saved),
-				None => {
-					self.sessions.insert(key, saved);
-				}
-			}
-		}
-		self.sessions.retain(|_, s| !s.forgotten(now));
-	}
-
 	/// Take a session off the deck by hand, as the refresh key does with one
 	/// that looks closed: it comes back with its next event. Returns its label.
 	pub fn hide(&mut self, id: &str, now: u64) -> Option<String> {

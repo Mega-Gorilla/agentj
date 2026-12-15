@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::event::BackgroundTask;
-use crate::agents::session::{FORGET_MS, REVIEW_OVERDUE_MS, STALE_MS};
+use crate::agents::session::{REVIEW_OVERDUE_MS, STALE_MS};
 
 const S: &str = "s";
 
@@ -511,60 +511,4 @@ fn a_session_remembers_the_window_that_placed_it() {
 	let mut t = tracker(vec![named(Tool::Claude, "a", "alpha", None)]);
 	assert!(t.place_by_windows(&[at(5, window("alpha", "D1"))]));
 	assert_eq!(t.sessions[&key(Tool::Claude, "a")].window, Some(5));
-}
-
-#[test]
-fn a_session_that_came_before_the_saved_ones_could_be_read_gets_what_was_saved_about_it() {
-	let mut saved = named(Tool::Codex, S, "saved", Some("D2"));
-	saved.ended = Some(1_000);
-	// the file could not be read at the start: the same session starts again
-	let mut t = Tracker::default();
-	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 5_000), ev("UserPromptSubmit", 6_000)]);
-	assert_eq!(t.sessions[&key(Tool::Codex, S)].name, None);
-
-	t.recover(HashMap::from([(key(Tool::Codex, S), saved)]), 7_000);
-	let s = &t.sessions[&key(Tool::Codex, S)];
-	assert_eq!((s.name.as_deref(), s.desktop.as_deref()), (Some("saved"), Some("D2")));
-	assert_eq!((s.state, s.ended, s.prompted), (State::Working, None, true));
-}
-
-#[test]
-fn what_happened_before_the_saved_sessions_could_be_read_stays() {
-	let saved = HashMap::from([
-		(key(Tool::Codex, S), named(Tool::Codex, S, "saved", Some("D2"))),
-		(key(Tool::Claude, "c"), named(Tool::Claude, "c", "cleared", Some("D1"))),
-		(key(Tool::Claude, "k"), named(Tool::Claude, "k", "kept", Some("D1"))),
-	]);
-	let mut t = Tracker::default();
-	let mut c = ev("UserPromptSubmit", 5_000);
-	c.session_id = "c".to_owned();
-	feed(&mut t, Tool::Claude, false, vec![c]);
-	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 5_000)]);
-	// cleared away by hand, and a desktop found for the Codex thread
-	t.hide(&key(Tool::Claude, "c"), 6_000);
-	t.sessions.get_mut(&key(Tool::Codex, S)).unwrap().desktop = Some("D3".to_owned());
-
-	t.recover(saved, 7_000);
-	assert_eq!(t.sessions[&key(Tool::Claude, "c")].ended, Some(6_000));
-	assert_eq!(t.sessions[&key(Tool::Claude, "c")].name.as_deref(), Some("cleared"));
-	let codex = &t.sessions[&key(Tool::Codex, S)];
-	assert_eq!((codex.name.as_deref(), codex.desktop.as_deref()), (Some("saved"), Some("D3")));
-	// a session saved alone is there, as after a normal start
-	assert_eq!(t.sessions[&key(Tool::Claude, "k")].name.as_deref(), Some("kept"));
-	assert_eq!(t.sessions.len(), 3);
-}
-
-#[test]
-fn saved_sessions_past_keeping_when_they_are_read_are_let_go_unless_they_came_back() {
-	let mut back = named(Tool::Codex, S, "back", Some("D2"));
-	back.ended = Some(1_000);
-	let mut gone = named(Tool::Codex, "g", "gone", None);
-	gone.ended = Some(1_000);
-	let saved = HashMap::from([(key(Tool::Codex, S), back), (key(Tool::Codex, "g"), gone)]);
-	let mut t = Tracker::default();
-	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 1_000 + FORGET_MS - 60_000)]);
-
-	t.recover(saved, 1_000 + FORGET_MS + 60_000);
-	assert_eq!(t.sessions[&key(Tool::Codex, S)].name.as_deref(), Some("back"));
-	assert!(!t.sessions.contains_key(&key(Tool::Codex, "g")));
 }

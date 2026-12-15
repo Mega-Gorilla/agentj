@@ -78,21 +78,8 @@ pub fn subscribe() -> watch::Receiver<u64> {
 	CHANGED.subscribe()
 }
 
-/// If the sessions saved earlier can be read at last, join them to those
-/// that came meanwhile. Returns whether they were read.
-fn recover(tracker: &mut Tracker) -> bool {
-	let Some(saved) = store::recover(now_ms()) else { return false };
-	log::info!("the saved sessions could be read at last: {} of them", saved.len());
-	tracker.recover(saved, now_ms());
-	true
-}
-
 fn changed() {
-	{
-		let mut tracker = tracker();
-		recover(&mut tracker);
-		store::save(&tracker.sessions);
-	}
+	store::save(&tracker().sessions);
 	CHANGED.send_modify(|v| *v = v.wrapping_add(1));
 }
 
@@ -198,8 +185,9 @@ pub async fn maintain() {
 		}
 		any |= tracker.place_by_windows(&windows);
 	}
-	// sessions saved earlier, which could not be read so far, may be read now
-	if recover(&mut tracker()) || any {
+	// a file that could not be read at the start may be set aside now, and
+	// the sessions saved at last
+	if store::set_aside() || any {
 		changed();
 	}
 }
