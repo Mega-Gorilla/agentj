@@ -37,10 +37,7 @@ pub fn save(sessions: &HashMap<String, Session>) {
 /// Save the sessions if the last save did not happen or failed, as when the
 /// file could not be kept aside yet or was held by another program.
 pub fn save_if_due(sessions: &HashMap<String, Session>) {
-	let mut store = store();
-	if store.due {
-		store.save(sessions);
-	}
+	store().save_if_due(sessions)
 }
 
 /// What became of the file found at the start.
@@ -133,6 +130,12 @@ impl Store {
 		match paths::write_json(&self.path, sessions) {
 			Ok(()) => (self.due, self.told) = (false, None),
 			Err(e) => self.tell(format!("could not save the sessions: {e}")),
+		}
+	}
+
+	fn save_if_due(&mut self, sessions: &HashMap<String, Session>) {
+		if self.due {
+			self.save(sessions);
 		}
 	}
 
@@ -301,7 +304,7 @@ mod tests {
 		let kept: HashMap<String, Session> = paths::load_json(&path).unwrap().unwrap();
 		assert!(kept.contains_key("Claude:earlier"));
 		// let go: saved by the periodic work alone, with no new event
-		store_save_if_due(&mut store, &one(Tool::Codex, "new", "came"));
+		store.save_if_due(&one(Tool::Codex, "new", "came"));
 		assert!(!store.due);
 		let aside: HashMap<String, Session> = paths::load_json(&dir.join("agents.json.unread-0")).unwrap().unwrap();
 		assert!(aside.contains_key("Claude:earlier"));
@@ -344,13 +347,6 @@ mod tests {
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
-	/// What `save_if_due` does, on a store of a test's own.
-	fn store_save_if_due(store: &mut Store, sessions: &HashMap<String, Session>) {
-		if store.due {
-			store.save(sessions);
-		}
-	}
-
 	#[test]
 	fn once_a_session_has_come_the_file_is_never_read_even_with_none_left() {
 		let dir = crate::paths::test_folder("never");
@@ -375,11 +371,7 @@ mod tests {
 		let file = dir.join("real.json");
 		std::fs::write(&file, "{ half").unwrap();
 		let path = dir.join("agents.json");
-		if let Err(e) = std::os::windows::fs::symlink_file(&file, &path) {
-			// making links takes developer mode or an administrator
-			// (ERROR_PRIVILEGE_NOT_HELD); anything else is a failure
-			assert_eq!(e.raw_os_error(), Some(1314), "{e}");
-			eprintln!("no link made, not tested: {e}");
+		if !crate::paths::link_made(&file, &path) {
 			std::fs::remove_dir_all(&dir).unwrap();
 			return;
 		}

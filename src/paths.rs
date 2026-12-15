@@ -152,6 +152,23 @@ fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
 	Err(io::Error::new(ErrorKind::AlreadyExists, format!("no free name for a temporary file next to {}", path.display())))
 }
 
+/// Make `link` a link to `file`, for a test; false if this computer does
+/// not let it (making links takes developer mode or an administrator), and
+/// the test is skipped. Never skipped in CI (`CI` set, as GitHub Actions
+/// does): there, not making it is a failure, so that a test passing there
+/// has run.
+#[cfg(test)]
+pub fn link_made(file: &Path, link: &Path) -> bool {
+	match std::os::windows::fs::symlink_file(file, link) {
+		Ok(()) => true,
+		Err(e) if e.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none() => {
+			eprintln!("no link made, not tested: {e}");
+			false
+		}
+		Err(e) => panic!("cannot make a link: {e}"),
+	}
+}
+
 /// A new, empty folder for one test, made by it: a folder that is there
 /// already is never used, so removing this one afterwards removes nothing else.
 #[cfg(test)]
@@ -308,11 +325,7 @@ mod tests {
 		let file = dir.join("real.json");
 		let link = dir.join("link.json");
 		std::fs::write(&file, "[1]").unwrap();
-		if let Err(e) = std::os::windows::fs::symlink_file(&file, &link) {
-			// making links takes developer mode or an administrator
-			// (ERROR_PRIVILEGE_NOT_HELD); anything else is a failure
-			assert_eq!(e.raw_os_error(), Some(1314), "{e}");
-			eprintln!("no link made, not tested: {e}");
+		if !link_made(&file, &link) {
 			std::fs::remove_dir_all(&dir).unwrap();
 			return;
 		}

@@ -24,7 +24,7 @@
 //!
 //! This file holds the shared state and what the rest of the plugin calls.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::watch;
@@ -83,8 +83,14 @@ pub fn subscribe() -> watch::Receiver<u64> {
 fn read_late(tracker: &mut Tracker) -> bool {
 	let Some(saved) = store::read_late(now_ms(), !tracker.sessions.is_empty()) else { return false };
 	tracker.sessions = saved;
+	READ_LATE.fetch_add(1, Ordering::Relaxed);
 	true
 }
+
+/// How often `read_late` has read the sessions: the refresh key does not
+/// judge sessions read while it was waiting for windows, which it has not
+/// read names and places for.
+static READ_LATE: AtomicU64 = AtomicU64::new(0);
 
 fn changed() {
 	store::save(&tracker().sessions);
@@ -147,6 +153,7 @@ pub async fn sweep() -> usize {
 		read
 	};
 	maintain().await;
+	let reads = READ_LATE.load(Ordering::Relaxed);
 	let windows =
 		tokio::task::spawn_blocking(|| (windows::app_windows(Tool::Claude), windows::app_windows(Tool::Codex), windows::chatgpt_threads()))
 			.await;
@@ -158,6 +165,10 @@ pub async fn sweep() -> usize {
 	let threads_known = codex.is_empty() || !threads.is_empty();
 	let (placed, gone) = {
 		let mut tracker = tracker();
+		if READ_LATE.load(Ordering::Relaxed) != reads {
+			log::info!("refresh: the saved sessions were read meanwhile; not judged this time");
+			return 0;
+		}
 		let placed = tracker.place_by_names(Tool::Codex, &threads);
 		(placed, tracker.sweep(now_ms(), auto_review(), &claude, &codex, threads_known.then_some(threads.as_slice())))
 	};
