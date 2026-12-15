@@ -42,24 +42,24 @@ impl Prefs {
 
 static PREFS: LazyLock<Mutex<Prefs>> = LazyLock::new(|| Mutex::new(load()));
 
-fn path() -> Option<PathBuf> {
-	Some(crate::paths::data_file("prefs.json"))
+fn path() -> PathBuf {
+	crate::paths::data_file("prefs.json")
 }
 
 fn load() -> Prefs {
-	path().and_then(|p| std::fs::read(p).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+	crate::paths::read_json(&path()).unwrap_or_default()
 }
 
 pub fn get() -> Prefs {
-	*PREFS.lock().unwrap()
+	*PREFS.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Flip whether the summary key goes to this tool's sessions, and save.
 pub fn toggle_jump(tool: Tool) -> Prefs {
-	let mut prefs = PREFS.lock().unwrap();
+	let mut prefs = PREFS.lock().unwrap_or_else(|p| p.into_inner());
 	prefs.toggle_jump(tool);
-	if let (Some(path), Ok(json)) = (path(), serde_json::to_vec_pretty(&*prefs)) {
-		let _ = std::fs::write(path, json);
+	if let Err(e) = crate::paths::write_json(&path(), &*prefs) {
+		log::warn!("could not save the settings: {e}");
 	}
 	*prefs
 }

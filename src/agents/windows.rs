@@ -1,0 +1,184 @@
+//! The agents' windows: which programs are an agent's app, which window a
+//! prompt was typed into, which window to bring to the front on a jump, and
+//! which Codex thread each ChatGPT window shows.
+
+use super::model::{Tool, View};
+use super::session::Evidence;
+use crate::win::uia::Uia;
+use crate::win::window::{self, WindowInfo};
+
+/// Title of a Claude desktop window that does not show its session's name.
+pub const CLAUDE_APP_TITLE: &str = "Claude";
+
+/// Programs a prompt is typed into when an agent runs in a terminal.
+const TERMINALS: [&str; 8] = ["WindowsTerminal", "Code", "cmd", "powershell", "pwsh", "conhost", "OpenConsole", "wezterm-gui"];
+
+/// The programs of each tool's own app.
+pub fn own_apps(tool: Tool) -> &'static [&'static str] {
+	match tool {
+		Tool::Claude => &["claude"],
+		Tool::Codex => &["ChatGPT", "Codex"],
+	}
+}
+
+/// Whether a prompt for this tool could have been typed into a window of
+/// `process`, and how much that says (see `Evidence`). A prompt submitted
+/// while something else is in front (e.g. sent from a phone) says nothing.
+pub fn typed_from(tool: Tool, process: &str) -> Option<Evidence> {
+	let is = |names: &[&str]| names.iter().any(|p| p.eq_ignore_ascii_case(process));
+	if is(own_apps(tool)) {
+		Some(Evidence::App)
+	} else if is(&TERMINALS) {
+		Some(Evidence::Terminal)
+	} else {
+		None
+	}
+}
+
+/// The titled windows of the tool's app.
+pub fn app_windows(tool: Tool) -> Vec<WindowInfo> {
+	window::shown(own_apps(tool)).into_iter().filter(|w| !w.title.is_empty()).collect()
+}
+
+/// The Codex thread each ChatGPT window shows, as `title`, with the window's
+/// desktop. Every ChatGPT window is titled just "ChatGPT", but through UI
+/// Automation the conversation it shows is a Document element named after
+/// the thread. A window that shows no single conversation is left out.
+///
+/// Reading makes the app build its accessibility tree, which costs it some
+/// speed from then on, so this is only done on request (the refresh key).
+pub fn chatgpt_threads() -> Vec<WindowInfo> {
+	let windows = window::shown(&["ChatGPT"]);
+	if windows.is_empty() {
+		return Vec::new();
+	}
+	let uia = match Uia::new() {
+		Ok(uia) => uia,
+		Err(e) => {
+			log::warn!("could not read ChatGPT windows: {e}");
+			return Vec::new();
+		}
+	};
+	windows
+		.into_iter()
+		.filter_map(|w| match uia.document_names(w.hwnd).as_deref() {
+			Some([thread]) => Some(WindowInfo { process: "ChatGPT".to_owned(), title: thread.clone(), ..w }),
+			_ => None,
+		})
+		.collect()
+}
+
+/// The window to bring to the front on a jump to a session on `desktop`,
+/// from the shown windows of its tool's app (`windows`, front first) and the
+/// window that placed it (`remembered`, if it is still there), in this order:
+/// - an app window titled with the session's name (Claude's window for it);
+/// - the remembered window, if it is still the app or a terminal (a handle
+///   can be reused by another program once its window has closed);
+/// - Claude: a window titled just "Claude";
+/// - the app window in front.
+///
+/// Only windows on `desktop` count: the jump is there.
+fn pick_window(view: &View, desktop: &str, remembered: Option<&WindowInfo>, windows: &[WindowInfo]) -> Option<isize> {
+	let here = |w: &&WindowInfo| w.desktop.as_deref() == Some(desktop);
+	let titled = |title: &str| windows.iter().filter(here).find(|w| w.title == title);
+	titled(&view.label)
+		.or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()))
+		.or_else(|| if view.tool == Tool::Claude { titled(CLAUDE_APP_TITLE) } else { None })
+		.or_else(|| windows.iter().find(here))
+		.map(|w| w.hwnd)
+}
+
+/// Bring the session's window to the front, once its desktop is showing.
+/// Blocking: reads the windows.
+pub fn bring_forward(view: &View) {
+	let Some(desktop) = view.desktop.as_deref() else { return };
+	let windows = window::shown(own_apps(view.tool));
+	let remembered = view.window.and_then(window::at);
+	match pick_window(view, desktop, remembered.as_ref(), &windows) {
+		Some(hwnd) => {
+			let done = window::bring_to_front(hwnd);
+			log::info!("{:?} {}: window to the front ({})", view.tool, view.label, if done { "done" } else { "refused" });
+		}
+		None => log::info!("{:?} {}: no window of it on its desktop", view.tool, view.label),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::agents::model::{Detail, State};
+
+	fn window(title: &str, desktop: &str) -> WindowInfo {
+		WindowInfo { process: "claude".to_owned(), title: title.to_owned(), desktop: Some(desktop.to_owned()), hwnd: 0 }
+	}
+
+	fn terminal(title: &str, desktop: &str) -> WindowInfo {
+		WindowInfo { process: "WindowsTerminal".to_owned(), ..window(title, desktop) }
+	}
+
+	fn chatgpt(desktop: &str) -> WindowInfo {
+		WindowInfo { process: "ChatGPT".to_owned(), ..window("ChatGPT", desktop) }
+	}
+
+	/// `w` with window handle `hwnd`.
+	fn at(hwnd: isize, w: WindowInfo) -> WindowInfo {
+		WindowInfo { hwnd, ..w }
+	}
+
+	fn shown_as(tool: Tool, label: &str) -> View {
+		View {
+			id: String::new(),
+			tool,
+			label: label.to_owned(),
+			state: State::Done,
+			stale: false,
+			since: 0,
+			desktop: Some("D2".to_owned()),
+			window: None,
+			detail: Detail::default(),
+		}
+	}
+
+	#[test]
+	fn a_prompt_typed_into_the_app_says_more_than_one_typed_into_a_terminal() {
+		assert_eq!(typed_from(Tool::Claude, "claude"), Some(Evidence::App));
+		assert_eq!(typed_from(Tool::Codex, "chatgpt"), Some(Evidence::App));
+		assert_eq!(typed_from(Tool::Codex, "pwsh"), Some(Evidence::Terminal));
+		// the other tool's app, or a browser, says nothing
+		assert_eq!(typed_from(Tool::Claude, "ChatGPT"), None);
+		assert_eq!(typed_from(Tool::Claude, "firefox"), None);
+	}
+
+	#[test]
+	fn a_jump_brings_the_window_titled_with_the_session_first() {
+		let view = shown_as(Tool::Claude, "alpha");
+		let windows = [at(1, window("beta", "D2")), at(2, window("alpha", "D1")), at(3, window("alpha", "D2"))];
+		let remembered = at(9, terminal("alpha", "D2"));
+		assert_eq!(pick_window(&view, "D2", Some(&remembered), &windows), Some(3));
+	}
+
+	#[test]
+	fn a_jump_brings_the_remembered_window_if_it_is_still_the_agents() {
+		let view = shown_as(Tool::Claude, "alpha");
+		let windows = [at(1, window("beta", "D2"))];
+		assert_eq!(pick_window(&view, "D2", Some(&at(9, terminal("~", "D2"))), &windows), Some(9));
+		// not once its handle went to another program, nor on another desktop
+		let other = WindowInfo { process: "notepad".to_owned(), ..at(9, terminal("~", "D2")) };
+		assert_eq!(pick_window(&view, "D2", Some(&other), &windows), Some(1));
+		assert_eq!(pick_window(&view, "D2", Some(&at(9, terminal("~", "D4"))), &windows), Some(1));
+	}
+
+	#[test]
+	fn without_its_own_window_a_jump_brings_the_apps_window_on_that_desktop() {
+		// Claude: the untitled window before another session's
+		let view = shown_as(Tool::Claude, "alpha");
+		let windows = [at(1, window("beta", "D2")), at(2, window(CLAUDE_APP_TITLE, "D2"))];
+		assert_eq!(pick_window(&view, "D2", None, &windows), Some(2));
+		// Codex: every ChatGPT window is titled "ChatGPT"; the one in front
+		let view = shown_as(Tool::Codex, "alpha");
+		let windows = [at(4, chatgpt("D1")), at(5, chatgpt("D2")), at(6, chatgpt("D2"))];
+		assert_eq!(pick_window(&view, "D2", None, &windows), Some(5));
+		// nothing on that desktop: nothing to bring
+		assert_eq!(pick_window(&view, "D3", None, &windows), None);
+	}
+}

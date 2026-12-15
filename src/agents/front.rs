@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::winutil::{self, WindowInfo};
+use crate::clock::now_ms;
+use crate::win::window::{self, WindowInfo};
 
 /// How often the window in front is looked at.
 const POLL: Duration = Duration::from_millis(250);
@@ -26,12 +27,12 @@ pub fn start() {
 	std::thread::spawn(|| {
 		let mut last = None;
 		loop {
-			let key = winutil::foreground_key();
+			let key = window::foreground_key();
 			if key != last {
-				if let Some(window) = winutil::foreground() {
-					let now = super::now_ms();
-					let mut history = HISTORY.lock().unwrap();
-					history.push_back((now, window));
+				if let Some(front) = window::foreground() {
+					let now = now_ms();
+					let mut history = HISTORY.lock().unwrap_or_else(|p| p.into_inner());
+					history.push_back((now, front));
 					trim(&mut history, now.saturating_sub(KEEP_MS));
 				}
 				last = key;
@@ -53,7 +54,7 @@ fn trim(history: &mut VecDeque<(u64, WindowInfo)>, oldest: u64) {
 /// in front at `sent` (the best guess for where something sent then was
 /// typed), then the others, newest first.
 pub fn around(sent: u64, since: u64) -> Vec<WindowInfo> {
-	in_front_around(HISTORY.lock().unwrap().make_contiguous(), sent, since)
+	in_front_around(HISTORY.lock().unwrap_or_else(|p| p.into_inner()).make_contiguous(), sent, since)
 }
 
 fn in_front_around(history: &[(u64, WindowInfo)], sent: u64, since: u64) -> Vec<WindowInfo> {

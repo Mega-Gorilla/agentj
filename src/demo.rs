@@ -12,3 +12,7 @@
 pub fn on() -> bool {
 	crate::paths::data_file("demo").exists()
 }
+
+/// Made-up desktop names, by position ("" = never renamed). The made-up
+/// sessions (`agents::keys`) are named after the projects of these desktops.
+pub const DESKTOP_NAMES: [&str; 6] = ["", "web-app", "api", "docs", "mobile", "design"];

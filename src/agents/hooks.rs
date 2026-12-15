@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::event::Hook;
+use super::model::Tool;
+use crate::paths;
+
 /// A handler is ours when its command mentions this.
 const MARKER: &str = "agentj-hook";
 
@@ -30,65 +34,68 @@ enum Shell {
 
 /// One agent's hook file and what goes in it.
 struct Target {
+	tool: Tool,
 	name: &'static str,
-	/// Argument telling agentj-hook which agent calls it.
-	arg: &'static str,
 	shell: Shell,
 	file: PathBuf,
-	events: &'static [&'static str],
+	events: &'static [Hook],
 	/// Events the agent runs synchronously whatever the handler says.
-	sync: &'static [&'static str],
+	sync: &'static [Hook],
 	/// What the user still has to do after installing.
 	after: &'static str,
 }
 
-fn home() -> PathBuf {
-	PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap_or_default())
-}
+/// The events each agent reports. Changing them changes the hook files, and
+/// Codex then asks the user to approve its hooks again.
+const CLAUDE_EVENTS: &[Hook] = &[
+	Hook::SessionStart,
+	Hook::UserPromptSubmit,
+	Hook::PreToolUse,
+	Hook::PostToolUse,
+	Hook::PostToolUseFailure,
+	Hook::PostToolBatch,
+	Hook::PermissionRequest,
+	Hook::Notification,
+	Hook::Stop,
+	Hook::StopFailure,
+	Hook::SessionEnd,
+];
+const CODEX_EVENTS: &[Hook] = &[
+	Hook::SessionStart,
+	Hook::UserPromptSubmit,
+	Hook::PreToolUse,
+	Hook::PostToolUse,
+	Hook::PermissionRequest,
+	Hook::Stop,
+	Hook::Interrupt,
+	Hook::SessionEnd,
+];
 
 fn targets() -> Vec<Target> {
-	let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"));
 	vec![
 		Target {
+			tool: Tool::Claude,
 			name: "Claude Code",
-			arg: "claude",
 			shell: Shell::Posix,
-			file: home().join(".claude").join("settings.json"),
-			events: &[
-				"SessionStart",
-				"UserPromptSubmit",
-				"PreToolUse",
-				"PostToolUse",
-				"PostToolUseFailure",
-				"PostToolBatch",
-				"PermissionRequest",
-				"Notification",
-				"Stop",
-				"StopFailure",
-				"SessionEnd",
-			],
+			file: paths::claude_home().join("settings.json"),
+			events: CLAUDE_EVENTS,
 			sync: &[],
 			after: "",
 		},
 		Target {
+			tool: Tool::Codex,
 			name: "Codex",
-			arg: "codex",
 			shell: Shell::PowerShell,
-			file: codex_home.join("hooks.json"),
-			events: &[
-				"SessionStart",
-				"UserPromptSubmit",
-				"PreToolUse",
-				"PostToolUse",
-				"PermissionRequest",
-				"Stop",
-				"Interrupt",
-				"SessionEnd",
-			],
-			sync: &["SessionEnd"], // Codex always runs SessionEnd synchronously
+			file: paths::codex_home().join("hooks.json"),
+			events: CODEX_EVENTS,
+			sync: &[Hook::SessionEnd], // Codex always runs SessionEnd synchronously
 			after: "Approve the hooks in Codex: in the app under Settings > Hooks, in the CLI with /hooks. They do not run until then.",
 		},
 	]
+}
+
+fn names(hooks: &[Hook]) -> Vec<&'static str> {
+	hooks.iter().map(|h| h.name()).collect()
 }
 
 /// The command a hook runs: agentj-hook next to this exe, in `shell`'s
@@ -186,7 +193,8 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 	} else {
 		serde_json::from_str(text).map_err(|e| format!("{} is not valid JSON, left alone: {e}", file.display()))?
 	};
-	let new = merged(old.clone(), command, target.events, target.sync).map_err(|e| format!("{}: {e}, left alone", file.display()))?;
+	let new = merged(old.clone(), command, &names(target.events), &names(target.sync))
+		.map_err(|e| format!("{}: {e}, left alone", file.display()))?;
 	if new == old && before.is_some() {
 		return Ok(Done::unchanged(format!("already up to date ({})", file.display())));
 	}
@@ -201,7 +209,7 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 	}
 	let mut json = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;
 	json.push('\n');
-	std::fs::write(file, json).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+	paths::write_atomic(file, json.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
 	let what = format!("{} ({})", if command.is_some() { "hooks installed" } else { "hooks removed" }, file.display());
 	Ok(Done { what, changed: true })
 }
@@ -209,14 +217,14 @@ fn apply(target: &Target, command: Option<&str>) -> Result<Done, String> {
 /// `--install-hooks` / `--uninstall-hooks`, for the agents named in `only`
 /// ("claude", "codex"), or for both. Prints what it did; false if any failed.
 pub fn run(install: bool, only: &[String]) -> bool {
-	let exe_dir = crate::paths::exe_dir();
+	let exe_dir = paths::exe_dir();
 	if install && !exe_dir.join("agentj-hook.exe").exists() {
 		println!("agentj-hook.exe is not next to this exe ({}); nothing changed.", exe_dir.display());
 		return false;
 	}
 	let mut ok = true;
-	for target in targets().iter().filter(|t| only.is_empty() || only.iter().any(|o| o.eq_ignore_ascii_case(t.arg))) {
-		let command = install.then(|| hook_command(&exe_dir, target.arg, target.shell));
+	for target in targets().iter().filter(|t| only.is_empty() || only.iter().any(|o| Tool::named(o) == Some(t.tool))) {
+		let command = install.then(|| hook_command(&exe_dir, target.tool.name(), target.shell));
 		match apply(target, command.as_deref()) {
 			Ok(done) => {
 				println!("{}: {}", target.name, done.what);
@@ -310,6 +318,39 @@ mod tests {
 		assert!(merged(json!([1, 2]), Some(CMD), &["Stop"], &[]).is_err());
 		assert!(merged(json!({ "hooks": 3 }), Some(CMD), &["Stop"], &[]).is_err());
 		assert!(merged(json!({ "hooks": { "Stop": "x" } }), Some(CMD), &["Stop"], &[]).is_err());
+	}
+
+	#[test]
+	fn the_installed_events_stay_as_the_agents_approved_them() {
+		// Changing these makes Codex ask for approval again: on purpose only.
+		assert_eq!(
+			names(CLAUDE_EVENTS),
+			[
+				"SessionStart",
+				"UserPromptSubmit",
+				"PreToolUse",
+				"PostToolUse",
+				"PostToolUseFailure",
+				"PostToolBatch",
+				"PermissionRequest",
+				"Notification",
+				"Stop",
+				"StopFailure",
+				"SessionEnd"
+			]
+		);
+		assert_eq!(
+			names(CODEX_EVENTS),
+			["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "Interrupt", "SessionEnd"]
+		);
+	}
+
+	#[test]
+	fn every_event_acted_on_is_installed_for_some_agent() {
+		for hook in Hook::ALL {
+			assert!(targets().iter().any(|t| t.events.contains(&hook)), "{hook:?} is installed for no agent");
+		}
+		assert_eq!(targets().iter().map(|t| t.tool).collect::<Vec<_>>(), Tool::ALL);
 	}
 
 	#[test]

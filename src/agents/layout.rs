@@ -25,7 +25,7 @@ pub struct Pages {
 /// Keys set to no tool list, in order, the sessions of tools that have no row
 /// (all of them when no key is set to a tool).
 pub fn paginate(lanes: &[Option<Tool>], sessions: &[(Tool, usize)]) -> Pages {
-	const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
+	const TOOLS: [Tool; 2] = Tool::ALL;
 	let rows: Vec<Vec<usize>> = TOOLS.iter().map(|t| (0..lanes.len()).filter(|&k| lanes[k] == Some(*t)).collect()).collect();
 	let spare: Vec<usize> = (0..lanes.len()).filter(|&k| lanes[k].is_none()).collect();
 	let width = rows.iter().map(Vec::len).filter(|&n| n > 0).min().unwrap_or(0);
@@ -75,13 +75,50 @@ pub fn paginate(lanes: &[Option<Tool>], sessions: &[(Tool, usize)]) -> Pages {
 	Pages { keys, page_of }
 }
 
+/// One device's AI Session keys on the page it shows.
+#[derive(Debug, PartialEq)]
+pub struct DevicePage {
+	/// The session each key shows, an index into the session list.
+	pub picks: Vec<Option<usize>>,
+	pub page: usize,
+	pub pages: usize,
+	/// The page each session is on (see `Pages`).
+	pub page_of: Vec<Option<usize>>,
+}
+
+impl DevicePage {
+	/// Lay `sessions` (tool, desktop index) out on keys for `lanes` (see
+	/// `paginate`) and show page `wanted`, or the last page if there are no
+	/// longer that many.
+	pub fn new(lanes: &[Option<Tool>], sessions: &[(Tool, usize)], wanted: usize) -> Self {
+		let Pages { mut keys, page_of } = paginate(lanes, sessions);
+		let pages = keys.len();
+		let page = wanted.min(pages - 1);
+		DevicePage { picks: keys.swap_remove(page), page, pages, page_of }
+	}
+
+	/// The page the previous / next key goes to, if there is one.
+	pub fn step(&self, next: bool) -> Option<usize> {
+		let to = if next { self.page + 1 } else { self.page.checked_sub(1)? };
+		(to < self.pages).then_some(to)
+	}
+
+	/// Whether a session on a page that way needs the user.
+	pub fn attention_toward(&self, next: bool, sessions: &[(View, usize)]) -> bool {
+		sessions
+			.iter()
+			.zip(&self.page_of)
+			.any(|((s, _), page)| s.state.needs_user() && page.is_some_and(|p| if next { p > self.page } else { p < self.page }))
+	}
+}
+
 /// Which of one device's AI Session keys (their tools, in reading order) hold
 /// the Claude and the Codex checkbox of the summary key's settings screen:
 /// the first key of that tool's row, or failing that the next key set to no
 /// tool.
 pub fn option_keys(lanes: &[Option<Tool>]) -> [(Tool, Option<usize>); 2] {
 	let mut spare = (0..lanes.len()).filter(|&k| lanes[k].is_none());
-	[Tool::Claude, Tool::Codex].map(|tool| (tool, lanes.iter().position(|l| *l == Some(tool)).or_else(|| spare.next())))
+	Tool::ALL.map(|tool| (tool, lanes.iter().position(|l| *l == Some(tool)).or_else(|| spare.next())))
 }
 
 /// The desktops with a session waiting for the user, in the order the summary
@@ -239,6 +276,23 @@ mod tests {
 		assert_eq!(tour_session(&sessions, Prefs { jump_claude: false, jump_codex: true }, 4), Some(2));
 		assert_eq!(tour_stops(&sessions, Prefs { jump_claude: false, jump_codex: true }), vec![2, 4]);
 		assert!(tour_stops(&sessions, Prefs { jump_claude: false, jump_codex: false }).is_empty());
+	}
+
+	#[test]
+	fn a_device_shows_the_page_it_was_on_and_arrows_point_to_waiting_sessions() {
+		use State::*;
+		// two pages: desktops 0 to 2, then desktop 5
+		let sessions = [(view(Done, 1), 0), (view(Done, 1), 1), (view(Done, 1), 2), (view(Permission, 1), 5)];
+		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
+		let first = DevicePage::new(&LANES3, &placed, 0);
+		assert_eq!((first.page, first.pages, first.step(false), first.step(true)), (0, 2, None, Some(1)));
+		assert!(first.attention_toward(true, &sessions) && !first.attention_toward(false, &sessions));
+		let second = DevicePage::new(&LANES3, &placed, 1);
+		assert_eq!(second.picks, vec![Some(3), None, None, None, None, None]);
+		assert_eq!((second.step(false), second.step(true)), (Some(0), None));
+		assert!(!second.attention_toward(false, &sessions));
+		// sessions gone since the page was picked: the last page there is
+		assert_eq!(DevicePage::new(&LANES3, &placed[..1], 1).page, 0);
 	}
 
 	#[test]

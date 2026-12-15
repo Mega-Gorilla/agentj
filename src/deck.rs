@@ -80,6 +80,37 @@ pub async fn appeared() {
 	redraw_all().await;
 }
 
+/// An action whose keys do nothing special when they come and go: they are
+/// drawn when they appear (`appeared`) and forgotten when they go (`forget`).
+/// Takes the impl's body; generic parameters, if any, go in brackets first:
+///
+/// ```ignore
+/// key_action!(InfoAction { const UUID: ActionUuid = INFO; ... });
+/// key_action!([const NEXT: bool] StepAction<NEXT> { ... });
+/// ```
+macro_rules! key_action {
+	([$($generics:tt)*] $action:ty { $($body:tt)* }) => {
+		#[openaction::async_trait]
+		impl<$($generics)*> openaction::Action for $action {
+			async fn will_appear(&self, _: &openaction::Instance, _: &Self::Settings) -> openaction::OpenActionResult<()> {
+				$crate::deck::appeared().await;
+				Ok(())
+			}
+
+			async fn will_disappear(&self, instance: &openaction::Instance, _: &Self::Settings) -> openaction::OpenActionResult<()> {
+				$crate::deck::forget(instance).await;
+				Ok(())
+			}
+
+			$($body)*
+		}
+	};
+	($action:ty { $($body:tt)* }) => {
+		$crate::deck::key_action!([] $action { $($body)* });
+	};
+}
+pub(crate) use key_action;
+
 pub async fn redraw_all() {
 	redraw(false).await;
 }

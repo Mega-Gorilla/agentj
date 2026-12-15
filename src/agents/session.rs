@@ -1,0 +1,317 @@
+//! One session as the tracker keeps it: what its events have said, where it
+//! is, and the tool calls and approval requests still open.
+
+use serde::{Deserialize, Serialize};
+
+use super::event::{Event, Hook};
+use super::model::{State, Tool};
+use crate::win::window::WindowInfo;
+
+/// A session still "working" with no event for this long is shown as unknown
+/// (Claude Code has no hook for Esc / interrupt).
+pub(super) const STALE_MS: u64 = 15 * 60 * 1000;
+/// Sessions with no event for this long are dropped.
+const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
+/// An automatic review takes seconds. A request open for longer than this is
+/// shown as waiting for the user after all: the thread may not be using the
+/// reviewer the config file names.
+pub(super) const REVIEW_OVERDUE_MS: u64 = 2 * 60 * 1000;
+/// Codex runs the calls of one batch at once, so they start and make their
+/// approval requests within moments of each other; the next batch only starts
+/// after every call has come back and the model has answered again, which
+/// takes longer than this.
+const BATCH_GAP_MS: u64 = 1_000;
+/// Finished calls remembered per session, for requests that arrive after them.
+const FINISHED_KEEP: usize = 16;
+
+/// Codex: whether what happened at `at` is of an earlier batch than a call
+/// that started at `latest`.
+fn earlier_batch(at: u64, latest: u64) -> bool {
+	at.saturating_add(BATCH_GAP_MS) < latest
+}
+
+/// What a recorded desktop rests on, weakest first. A prompt only moves a
+/// session to another desktop on evidence at least as strong as what put it
+/// where it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Evidence {
+	/// Recorded before this was kept, or not known.
+	#[default]
+	Unknown,
+	/// A prompt sent while a terminal was in front. Many terminals are not
+	/// the agent (an SSH session, a build), so this is easily wrong.
+	Terminal,
+	/// The agent's own app: a prompt sent from it, or its window.
+	App,
+}
+
+impl Evidence {
+	/// For the detail screen.
+	pub fn label(self) -> &'static str {
+		match self {
+			Evidence::Unknown => "Unknown",
+			Evidence::Terminal => "Terminal",
+			Evidence::App => "App window",
+		}
+	}
+}
+
+/// An approval request that has not been answered as far as we know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+	/// Hash of the tool call it is for; 0 = unknown.
+	pub call: u64,
+	pub at: u64,
+}
+
+/// A tool call that has started and not finished.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+	pub id: String,
+	pub at: u64,
+}
+
+/// A tool call that finished without an approval request being open for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Finished {
+	pub id: Option<String>,
+	pub call: u64,
+	pub at: u64,
+}
+
+/// Saved as it is in `agents.json` (see `store`): fields added later need
+/// `#[serde(default)]`, so that files from older versions still load.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Session {
+	pub tool: Tool,
+	pub id: String,
+	pub name: Option<String>,
+	pub cwd: Option<String>,
+	pub transcript: Option<String>,
+	/// What the events say apart from approvals (never Permission / Reviewing;
+	/// those come from `asks`, see `shown`).
+	pub state: State,
+	/// When `state` last changed (ms since epoch, taken in the hook).
+	pub since: u64,
+	/// Newest hook time seen; older events arriving late do not change `state`.
+	pub last: u64,
+	/// Virtual desktop GUID.
+	pub desktop: Option<String>,
+	/// What `desktop` rests on.
+	#[serde(default)]
+	pub desktop_from: Evidence,
+	/// Handle of the window that placed it: the one its last prompt was typed
+	/// into, or its app window. Brought to the front when its key is pressed.
+	#[serde(default)]
+	pub window: Option<isize>,
+	/// The user has typed into this session since we started tracking it.
+	#[serde(default)]
+	pub prompted: bool,
+	/// Not a session to show (Codex reviewer threads and other subagents).
+	#[serde(default)]
+	pub hidden: bool,
+	#[serde(default)]
+	pub asks: Vec<Ask>,
+	#[serde(default)]
+	pub open: Vec<Call>,
+	#[serde(default)]
+	pub finished: Vec<Finished>,
+	/// When a turn or a batch of calls last ended: approval requests from
+	/// before then are settled, also ones that arrive late.
+	#[serde(default)]
+	pub settled: u64,
+	/// Codex: when the latest tool call started (see `BATCH_GAP_MS`).
+	#[serde(default)]
+	pub latest_start: u64,
+	/// The kind of each piece of background work the last turn left going.
+	#[serde(default)]
+	pub background: Vec<String>,
+	/// When the session ended (or was cleared away by the refresh key). It
+	/// is kept, unseen, so that events from before then are dropped and so
+	/// that its name and desktop are still known if it is resumed.
+	#[serde(default)]
+	pub ended: Option<u64>,
+	/// When its name was last read from disk (see `names`).
+	#[serde(skip)]
+	pub name_checked: u64,
+	/// How far the transcript has been searched for a title.
+	#[serde(skip)]
+	pub title_offset: u64,
+}
+
+impl Session {
+	pub fn new(tool: Tool, id: &str, ts: u64) -> Self {
+		Session {
+			tool,
+			id: id.to_owned(),
+			name: None,
+			cwd: None,
+			transcript: None,
+			state: State::Idle,
+			since: ts,
+			last: 0,
+			desktop: None,
+			desktop_from: Evidence::Unknown,
+			window: None,
+			prompted: false,
+			hidden: false,
+			asks: Vec::new(),
+			open: Vec::new(),
+			finished: Vec::new(),
+			settled: 0,
+			latest_start: 0,
+			background: Vec::new(),
+			ended: None,
+			name_checked: 0,
+			title_offset: 0,
+		}
+	}
+
+	/// The session is over as of `ts`; see `ended`.
+	pub fn end(&mut self, ts: u64) {
+		self.ended = Some(ts);
+		self.settle(ts);
+	}
+
+	/// Nothing has happened in it for so long that it is not worth keeping.
+	pub fn forgotten(&self, now: u64) -> bool {
+		now.saturating_sub(self.last.max(self.since).max(self.ended.unwrap_or(0))) >= FORGET_MS
+	}
+
+	/// Put the session on `window`'s desktop, unless what put it where it is
+	/// was stronger evidence. Returns whether it moved.
+	pub fn place(&mut self, window: &WindowInfo, evidence: Evidence) -> bool {
+		let Some(desktop) = window.desktop.as_deref() else { return false };
+		if evidence < self.desktop_from {
+			return false;
+		}
+		self.desktop_from = evidence;
+		if window.hwnd != 0 {
+			self.window = Some(window.hwnd);
+		}
+		if self.desktop.as_deref() == Some(desktop) {
+			return false;
+		}
+		self.desktop = Some(desktop.to_owned());
+		true
+	}
+
+	/// Its name, or failing that its folder.
+	pub fn label(&self) -> String {
+		if let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) {
+			return name.trim().to_owned();
+		}
+		self.folder().unwrap_or_else(|| "(no name)".to_owned())
+	}
+
+	/// The last part of its working folder.
+	pub fn folder(&self) -> Option<String> {
+		self.cwd.as_deref().and_then(|c| std::path::Path::new(c).file_name()).map(|n| n.to_string_lossy().into_owned())
+	}
+
+	pub fn is_stale(&self, now: u64) -> bool {
+		self.state == State::Working && self.asks.is_empty() && now.saturating_sub(self.last) > STALE_MS
+	}
+
+	pub fn visible(&self) -> bool {
+		self.ended.is_none() && !self.hidden && (self.name.is_some() || self.prompted)
+	}
+
+	/// The state to show and when it began. An open approval request wins
+	/// over whatever else the session is doing.
+	pub fn shown(&self, now: u64, codex_auto_review: bool) -> (State, u64) {
+		match self.asks.iter().map(|a| a.at).min() {
+			Some(at) if self.tool == Tool::Codex && codex_auto_review && now.saturating_sub(at) < REVIEW_OVERDUE_MS => {
+				(State::Reviewing, at)
+			}
+			Some(at) => (State::Permission, at),
+			None => (self.state, self.since),
+		}
+	}
+
+	/// Everything up to `ts` is over: no request or call from before then is
+	/// pending, also if its event arrives later.
+	fn settle(&mut self, ts: u64) {
+		self.settled = self.settled.max(ts);
+		self.asks.retain(|a| a.at > ts);
+		self.open.retain(|c| c.at > ts);
+		self.finished.retain(|f| f.at > ts);
+	}
+
+	/// Codex: what happened at `at` (a call starting, a request) belongs to a
+	/// batch that is over, because a call of a later batch has started.
+	fn batch_over(&self, at: u64) -> bool {
+		self.tool == Tool::Codex && earlier_batch(at, self.latest_start)
+	}
+
+	/// Follow tool calls and the approval requests made for them.
+	///
+	/// Order within one call is PreToolUse, PermissionRequest (only when it
+	/// needs approval), then PostToolUse once it has run; hooks run in the
+	/// background, so they may arrive in any order. Only the Pre and Post
+	/// events carry the call's id, so a request is matched to its call by a
+	/// hash of the tool input (`Event::call`).
+	///
+	/// A request is pending until one of:
+	/// - its call finishes (PostToolUse / PostToolUseFailure);
+	/// - the batch or the turn ends (`settle`);
+	/// - Codex only: a call of a later batch starts. Codex sends nothing when
+	///   a request is rejected, and the model takes its next step only once
+	///   every call of the batch has come back (`batch_over`).
+	pub fn track_calls(&mut self, event: &Event) {
+		let (ts, call) = (event.ts, event.call.unwrap_or(0));
+		match event.hook {
+			Hook::PreToolUse => {
+				let Some(id) = event.tool_use_id.as_deref() else { return };
+				let known = self.open.iter().any(|c| c.id == id) || self.finished.iter().any(|f| f.id.as_deref() == Some(id));
+				if !known && ts > self.settled {
+					self.open.push(Call { id: id.to_owned(), at: ts });
+				}
+				if self.tool == Tool::Codex && ts > self.latest_start {
+					// Maybe a new batch: what earlier ones asked is settled.
+					self.latest_start = ts;
+					self.asks.retain(|a| !earlier_batch(a.at, ts));
+					self.open.retain(|c| !earlier_batch(c.at, ts));
+				}
+			}
+			Hook::PostToolUse | Hook::PostToolUseFailure => {
+				if let Some(id) = event.tool_use_id.as_deref() {
+					self.open.retain(|c| c.id != id);
+				}
+				match self.asks.iter().position(|a| call != 0 && a.call == call && a.at <= ts) {
+					Some(i) => {
+						self.asks.remove(i);
+					}
+					// Its request, if any, has not arrived yet.
+					None if ts > self.settled => {
+						self.finished.push(Finished { id: event.tool_use_id.clone(), call, at: ts });
+						if self.finished.len() > FINISHED_KEEP {
+							self.finished.remove(0);
+						}
+					}
+					None => {}
+				}
+			}
+			Hook::PermissionRequest => {
+				if ts <= self.settled || self.batch_over(ts) {
+					return; // late: its turn or batch is over already
+				}
+				match self.finished.iter().position(|f| call != 0 && f.call == call && f.at >= ts) {
+					Some(i) => {
+						self.finished.remove(i);
+					}
+					None => self.asks.push(Ask { call, at: ts }),
+				}
+			}
+			// Stands in for a request that did not arrive. Not known which
+			// call it is for, so only the end of the batch settles it.
+			Hook::Notification if event.is_permission_reminder() => {
+				if self.asks.is_empty() && ts > self.settled {
+					self.asks.push(Ask { call: 0, at: ts });
+				}
+			}
+			hook if hook.settles() => self.settle(ts),
+			_ => {}
+		}
+	}
+}

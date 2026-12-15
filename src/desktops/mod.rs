@@ -10,7 +10,6 @@
 
 pub mod keys;
 mod render;
-mod sendkeys;
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -193,7 +192,7 @@ fn switch(target: Target, snap: &Snapshot) {
 			// The COM interface changes between Windows builds. The keyboard
 			// shortcut always works, it just has to step one desktop at a time.
 			log::warn!("direct switch failed ({e:?}), stepping with Win+Ctrl+arrow");
-			sendkeys::step(index as i64 - snap.current as i64);
+			crate::win::input::step_desktops(index as i64 - snap.current as i64);
 		}
 	}
 }
