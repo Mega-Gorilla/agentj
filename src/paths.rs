@@ -120,7 +120,7 @@ fn keeps_encryption(old: u32, new: u32) -> bool {
 }
 
 /// `path`, or the file it points to if it is a link.
-fn followed(path: &Path) -> io::Result<PathBuf> {
+pub fn followed(path: &Path) -> io::Result<PathBuf> {
 	match std::fs::symlink_metadata(path) {
 		Ok(meta) if meta.is_symlink() => std::fs::canonicalize(path),
 		Ok(_) => Ok(path.to_owned()),

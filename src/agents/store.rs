@@ -23,9 +23,10 @@ pub fn load(now: u64) -> HashMap<String, Session> {
 }
 
 /// The sessions saved last time, if they could not be read at the start and
-/// can be now. Only for a tracker that has no session yet (see `Store`).
-pub fn read_late(now: u64) -> Option<HashMap<String, Session>> {
-	store().read_late(now)
+/// can be now, before any session has come (`has_sessions`): once one has,
+/// never again (see `Store`).
+pub fn read_late(now: u64, has_sessions: bool) -> Option<HashMap<String, Session>> {
+	store().read_late(now, has_sessions)
 }
 
 /// Save the sessions (see `Store::save`).
@@ -33,11 +34,25 @@ pub fn save(sessions: &HashMap<String, Session>) {
 	store().save(sessions)
 }
 
-/// If the file that could not be read at the start can be kept aside now,
-/// do it. Only for a tracker that has sessions. Returns whether it was, so
-/// that the sessions can be saved at last.
-pub fn keep_aside() -> bool {
-	store().keep_aside()
+/// Save the sessions if the last save did not happen or failed, as when the
+/// file could not be kept aside yet or was held by another program.
+pub fn save_if_due(sessions: &HashMap<String, Session>) {
+	let mut store = store();
+	if store.due {
+		store.save(sessions);
+	}
+}
+
+/// What became of the file found at the start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+	/// Read (or not there): saved over as usual.
+	Read,
+	/// Could not be read, and no session has come yet: read again.
+	Unread,
+	/// Could not be read, and a session has come: never read; kept aside
+	/// before it is saved over.
+	ToKeep,
 }
 
 /// The session list as kept in its file.
@@ -46,31 +61,34 @@ pub fn keep_aside() -> bool {
 /// holding it, or it does not parse), the plugin starts without it, as with
 /// no file. Until the first session comes, it is read again (`read_late`):
 /// then it is used as if read at the start. Once a session has come, it is
-/// not read any more: what came meanwhile would not fit with it. It is not
-/// written over either: it is first kept under another name as well
-/// (`agents.json.unread-N`, a second name of the same file), and only then
-/// saved over as usual, so that saving keeps what it always keeps (access
-/// rights, and refusing what a new file would lose), and a save that fails
-/// leaves it where it was. Until it can be kept aside, nothing is saved.
+/// never read: what came meanwhile would not fit with it. It is not written
+/// over either: it is first kept under another name as well
+/// (`agents.json.unread-N`, a second name of the same file, or of the file a
+/// link points to), and only then saved over as usual, so that saving keeps
+/// what it always keeps (access rights, and refusing what a new file would
+/// lose), and a save that fails leaves it where it was. Until it can be kept
+/// aside, nothing is saved; a save that did not happen is done again
+/// (`save_if_due`).
 struct Store {
 	path: PathBuf,
-	/// Whether the file could not be read at the start and is not read or
-	/// kept aside yet.
-	unread: bool,
+	start: Start,
+	/// Whether the sessions are not saved as they are: the last save did not
+	/// happen or failed.
+	due: bool,
 	/// Why it could not be read, kept aside or saved, as last told in the log.
 	told: Option<String>,
 }
 
 impl Store {
 	fn new(path: PathBuf) -> Self {
-		Store { path, unread: false, told: None }
+		Store { path, start: Start::Read, due: false, told: None }
 	}
 
 	fn load(&mut self, now: u64) -> HashMap<String, Session> {
 		match paths::load_json(&self.path) {
 			Ok(saved) => migrate(saved.unwrap_or_default(), now),
 			Err(e) => {
-				self.unread = true;
+				self.start = Start::Unread;
 				self.tell(format!(
 					"cannot read {} ({e}): starting without the sessions saved last time; tried again until the first session comes",
 					self.path.display()
@@ -80,14 +98,18 @@ impl Store {
 		}
 	}
 
-	fn read_late(&mut self, now: u64) -> Option<HashMap<String, Session>> {
-		if !self.unread {
+	fn read_late(&mut self, now: u64, has_sessions: bool) -> Option<HashMap<String, Session>> {
+		if self.start != Start::Unread {
+			return None;
+		}
+		if has_sessions {
+			self.start = Start::ToKeep;
 			return None;
 		}
 		match paths::load_json(&self.path) {
 			Ok(saved) => {
 				log::info!("{} can be read now: the sessions saved last time are used", self.path.display());
-				(self.unread, self.told) = (false, None);
+				(self.start, self.told) = (Start::Read, None);
 				Some(migrate(saved.unwrap_or_default(), now))
 			}
 			Err(e) => {
@@ -98,44 +120,58 @@ impl Store {
 	}
 
 	fn save(&mut self, sessions: &HashMap<String, Session>) {
-		// with no session yet, the file may still be read
-		if self.unread && (sessions.is_empty() || !self.keep_aside()) {
+		if self.start == Start::Unread {
+			if sessions.is_empty() {
+				return; // with no session yet, the file may still be read
+			}
+			self.start = Start::ToKeep;
+		}
+		self.due = true;
+		if self.start == Start::ToKeep && !self.keep_aside() {
 			return;
 		}
 		match paths::write_json(&self.path, sessions) {
-			Ok(()) => self.told = None,
+			Ok(()) => (self.due, self.told) = (false, None),
 			Err(e) => self.tell(format!("could not save the sessions: {e}")),
 		}
 	}
 
+	/// Keep the file found at the start under another name as well. Returns
+	/// whether it is (or there is nothing to keep).
 	fn keep_aside(&mut self) -> bool {
-		if !self.unread {
-			return false;
-		}
+		let target = match paths::followed(&self.path) {
+			Ok(target) => target,
+			Err(e) => {
+				self.tell(format!("cannot keep {} aside yet ({e}): the sessions are not saved until it is", self.path.display()));
+				return false;
+			}
+		};
 		let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 		let mut n = 0;
 		let kept = loop {
 			let aside = self.path.with_file_name(format!("{name}.unread-{n}"));
 			// a second name of the same file: never one that is taken
-			match std::fs::hard_link(&self.path, &aside) {
+			match std::fs::hard_link(&target, &aside) {
 				Ok(()) => break Ok(aside),
 				Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
 				Err(e) => break Err(e),
 			}
 		};
 		match kept {
-			Ok(aside) => log::warn!(
-				"{} could not be read at the start: kept as {}, and saved over from now on",
-				self.path.display(),
-				aside.display()
-			),
+			Ok(aside) => {
+				log::warn!(
+					"{} could not be read at the start: kept as {}, and saved over from now on",
+					self.path.display(),
+					aside.display()
+				)
+			}
 			Err(e) if e.kind() == ErrorKind::NotFound => log::info!("{} is gone: nothing to keep aside", self.path.display()),
 			Err(e) => {
 				self.tell(format!("cannot keep {} aside yet ({e}): the sessions are not saved until it is", self.path.display()));
 				return false;
 			}
 		}
-		(self.unread, self.told) = (false, None);
+		self.start = Start::Read;
 		true
 	}
 
@@ -216,13 +252,13 @@ mod tests {
 			// held by another program when the plugin starts
 			let _held = held(&path);
 			assert!(store.load(2).is_empty());
-			assert!(store.read_late(3).is_none());
+			assert!(store.read_late(3, false).is_none());
 			// nothing to save yet: the file is left alone, not kept aside
 			store.save(&HashMap::new());
 		}
-		let back = store.read_late(4).unwrap();
+		let back = store.read_late(4, false).unwrap();
 		assert_eq!(back["Claude:earlier"].name.as_deref(), Some("saved"));
-		assert!(store.read_late(5).is_none()); // read once
+		assert!(store.read_late(5, false).is_none()); // read once
 		assert_eq!(names(&dir), ["agents.json"]);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
@@ -242,8 +278,9 @@ mod tests {
 		let now: HashMap<String, Session> = paths::load_json(&path).unwrap().unwrap();
 		assert_eq!(now["Codex:new"].name.as_deref(), Some("came"));
 		// never read again, nor kept aside twice
-		assert!(store.read_late(2).is_none());
-		assert!(!store.keep_aside());
+		assert!(store.read_late(2, false).is_none());
+		store.save(&one(Tool::Codex, "new", "again"));
+		assert_eq!(names(&dir), ["agents.json", "agents.json.unread-0", "agents.json.unread-1"]);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
@@ -259,15 +296,18 @@ mod tests {
 			// kept aside under a second name even while held; the save itself
 			// fails, and leaves the file as it was
 			store.save(&one(Tool::Codex, "new", "came"));
-			assert!(!store.unread);
+			assert_eq!((store.start, store.due), (Start::Read, true));
 		}
 		let kept: HashMap<String, Session> = paths::load_json(&path).unwrap().unwrap();
 		assert!(kept.contains_key("Claude:earlier"));
-		store.save(&one(Tool::Codex, "new", "came"));
+		// let go: saved by the periodic work alone, with no new event
+		store_save_if_due(&mut store, &one(Tool::Codex, "new", "came"));
+		assert!(!store.due);
 		let aside: HashMap<String, Session> = paths::load_json(&dir.join("agents.json.unread-0")).unwrap().unwrap();
 		assert!(aside.contains_key("Claude:earlier"));
 		let now: HashMap<String, Session> = paths::load_json(&path).unwrap().unwrap();
 		assert!(now.contains_key("Codex:new"));
+		assert_eq!(names(&dir), ["agents.json", "agents.json.unread-0"]);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
@@ -301,6 +341,54 @@ mod tests {
 		store.save(&one(Tool::Codex, "new", "came"));
 		assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ half");
 		assert_eq!(std::fs::read_to_string(&stream).unwrap(), "kept");
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// What `save_if_due` does, on a store of a test's own.
+	fn store_save_if_due(store: &mut Store, sessions: &HashMap<String, Session>) {
+		if store.due {
+			store.save(sessions);
+		}
+	}
+
+	#[test]
+	fn once_a_session_has_come_the_file_is_never_read_even_with_none_left() {
+		let dir = crate::paths::test_folder("never");
+		let path = dir.join("agents.json");
+		paths::write_json(&path, &one(Tool::Claude, "earlier", "saved")).unwrap();
+		let mut store = Store::new(path.clone());
+		{
+			let _held = held(&path);
+			assert!(store.load(1).is_empty());
+			assert!(store.read_late(2, true).is_none()); // a session has come
+		}
+		// all sessions gone (kept past their time): still not read
+		assert!(store.read_late(3, false).is_none());
+		store.save(&HashMap::new());
+		assert_eq!(names(&dir), ["agents.json", "agents.json.unread-0"]);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn a_link_is_kept_aside_by_its_file_and_stays_a_link() {
+		let dir = crate::paths::test_folder("aside-link");
+		let file = dir.join("real.json");
+		std::fs::write(&file, "{ half").unwrap();
+		let path = dir.join("agents.json");
+		if let Err(e) = std::os::windows::fs::symlink_file(&file, &path) {
+			// making links takes developer mode or an administrator
+			// (ERROR_PRIVILEGE_NOT_HELD); anything else is a failure
+			assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+			eprintln!("no link made, not tested: {e}");
+			std::fs::remove_dir_all(&dir).unwrap();
+			return;
+		}
+		let mut store = Store::new(path.clone());
+		assert!(store.load(1).is_empty());
+		store.save(&one(Tool::Codex, "new", "came"));
+		assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+		assert_eq!(std::fs::read_to_string(dir.join("agents.json.unread-0")).unwrap(), "{ half");
+		assert!(std::fs::read_to_string(&file).unwrap().contains("Codex:new"));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 

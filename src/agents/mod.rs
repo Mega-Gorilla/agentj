@@ -81,10 +81,7 @@ pub fn subscribe() -> watch::Receiver<u64> {
 /// Before the first session comes, the sessions saved last time, if they
 /// could not be read at the start and can be now. Returns whether they were.
 fn read_late(tracker: &mut Tracker) -> bool {
-	if !tracker.sessions.is_empty() {
-		return false;
-	}
-	let Some(saved) = store::read_late(now_ms()) else { return false };
+	let Some(saved) = store::read_late(now_ms(), !tracker.sessions.is_empty()) else { return false };
 	tracker.sessions = saved;
 	true
 }
@@ -142,7 +139,13 @@ fn on_event(tool: Tool, mut event: Event) {
 /// desktop of the ChatGPT window showing them, then remove the sessions that
 /// look closed (see `Tracker::sweep`). Returns how many went.
 pub async fn sweep() -> usize {
-	tracker().names_due_now();
+	// sessions read only now get their names and places read first, too
+	let read = {
+		let mut tracker = tracker();
+		let read = read_late(&mut tracker);
+		tracker.names_due_now();
+		read
+	};
 	maintain().await;
 	let windows =
 		tokio::task::spawn_blocking(|| (windows::app_windows(Tool::Claude), windows::app_windows(Tool::Codex), windows::chatgpt_threads()))
@@ -161,7 +164,7 @@ pub async fn sweep() -> usize {
 	for label in &gone {
 		log::info!("{label}: looks closed, removed");
 	}
-	if placed || !gone.is_empty() {
+	if read || placed || !gone.is_empty() {
 		changed();
 	}
 	gone.len()
@@ -171,9 +174,12 @@ pub async fn sweep() -> usize {
 /// old sessions. Blocking file and window calls run off the async threads.
 pub async fn maintain() {
 	let now = now_ms();
-	let (removed, (claude_due, codex_due)) = {
+	// a file that could not be read at the start may be read now, before
+	// anything else, so that its sessions get their names and places read
+	let (read, removed, (claude_due, codex_due)) = {
 		let mut tracker = tracker();
-		(tracker.prune(now), tracker.names_due(now))
+		let read = read_late(&mut tracker);
+		(read, tracker.prune(now), tracker.names_due(now))
 	};
 
 	let found = tokio::task::spawn_blocking(move || {
@@ -185,7 +191,7 @@ pub async fn maintain() {
 	.await;
 	let Ok((titles, codex, windows)) = found else { return };
 
-	let mut any = removed;
+	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
 		for (key, (title, offset)) in titles {
@@ -200,13 +206,10 @@ pub async fn maintain() {
 		}
 		any |= tracker.place_by_windows(&windows);
 	}
-	// a file that could not be read at the start may be read now, or, once a
-	// session has come, kept aside, and the sessions saved at last
-	let saved = {
-		let mut tracker = tracker();
-		read_late(&mut tracker) || (!tracker.sessions.is_empty() && store::keep_aside())
-	};
-	if saved || any {
+	if any {
 		changed();
+	} else {
+		// a save that did not happen (the file held, say) is done again
+		store::save_if_due(&tracker().sessions);
 	}
 }
