@@ -5,7 +5,7 @@
 //! this module only calls them, and is the one place that knows both.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -27,14 +27,9 @@ pub async fn ordered(action: ActionUuid) -> Vec<Arc<Instance>> {
 	keys
 }
 
-/// Whether the redraw going on draws in demo mode (`redraw` decides once).
-static DRAWING_DEMO: AtomicBool = AtomicBool::new(false);
-
-/// Send `svg` to the key, unless it already shows it. Called only while
-/// `redraw` draws, and marked as drawn in demo mode or not as it decided
-/// (`render::mark`).
+/// Send `svg` to the key, unless it already shows it.
 pub async fn send(instance: &Instance, svg: String) {
-	let url = crate::render::data_url(&crate::render::mark(svg, DRAWING_DEMO.load(Ordering::Relaxed)));
+	let url = crate::render::data_url(&svg);
 	{
 		let mut sent = SENT.lock().await;
 		if sent.get(&instance.instance_id) == Some(&url) {
@@ -133,10 +128,9 @@ pub async fn redraw(resend: bool) {
 	if resend {
 		SENT.lock().await.clear();
 	}
-	// Demo mode is read once: every key of this redraw, and its mark, goes by
-	// the same answer, and in demo mode nothing is drawn from real names.
+	// Demo mode is read once: every key of this redraw goes by the same
+	// answer, and in demo mode nothing is drawn from real names.
 	let demo = crate::demo::on();
-	DRAWING_DEMO.store(demo, Ordering::Relaxed);
 	let real = crate::desktops::get().snapshot();
 	let snap = if demo { crate::demo::snapshot(&real) } else { real };
 	let occupants = crate::agents::keys::occupants(&snap, demo);

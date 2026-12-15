@@ -7,17 +7,6 @@ const FONT: &str = "'Yu Gothic UI','Meiryo','Segoe UI',sans-serif";
 /// Usable text width inside the key.
 const TEXT_W: f32 = 128.0;
 
-/// Every key image AgentJ sends says whether it was drawn in demo mode, in a
-/// comment after the SVG, so that `tools/screenshot.ps1` can tell that the
-/// window shows only made-up names before it saves a picture for the README.
-pub const DEMO_MARK: &str = "<!--agentj:demo-->";
-pub const LIVE_MARK: &str = "<!--agentj:live-->";
-
-pub fn mark(mut svg: String, demo: bool) -> String {
-	svg.push_str(if demo { DEMO_MARK } else { LIVE_MARK });
-	svg
-}
-
 pub fn data_url(svg: &str) -> String {
 	format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
 }
@@ -134,16 +123,4 @@ pub fn page_arrow(next: bool, target: Option<(usize, usize)>, attention: bool) -
 /// A key with nothing behind it.
 pub fn empty() -> String {
 	svg("#000000", "")
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn every_image_says_whether_it_was_drawn_in_demo_mode() {
-		let key = svg("#000000", "");
-		assert!(mark(key.clone(), true).ends_with("</svg><!--agentj:demo-->"));
-		assert!(mark(key, false).ends_with("</svg><!--agentj:live-->"));
-	}
 }

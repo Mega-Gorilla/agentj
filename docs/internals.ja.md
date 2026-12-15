@@ -340,36 +340,11 @@ Remove-Item "$env:LOCALAPPDATA\AgentJ\demo"   # 戻す
 ```
 
 README の `docs/screenshot-agents.png`（AI のプロファイル）と `docs/screenshot-desktops.png`（デスクトップの
-プロファイル）は、デモモードの OpenDeck のウィンドウのキーの部分で、`tools\screenshot.ps1` で撮る。
-
-```powershell
-pwsh tools\outside.ps1 tools\screenshot.ps1                                   # Default → docs\screenshot-desktops.png
-pwsh tools\outside.ps1 tools\screenshot.ps1 -ProfileName AI -Image docs\screenshot-agents.png
-```
-
-OpenDeck の画面は Tauri の WebView2 なので、環境変数 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` で
-`--remote-debugging-port` を付けて起動し直し、DevTools Protocol でプロファイルを選び（ウィンドウの Profile の一覧を
-選ぶのと同じ）、キーの格子（`[role=rowgroup]`）だけを `Page.captureScreenshot` で撮る。クリックしないので、どの
-ウィンドウが前にあっても撮れる。
-
-- 実名を撮らないために: 再描画（`deck::redraw`）は、デモモードかどうかを最初に1回だけ読み、その答えで全部のキーを
-  描く。デモモードでは、デスクトップ名を架空の名前に置き換えた `Snapshot`（`demo::snapshot`）と架空のセッションから
-  描くので、詳細画面の Desktop キーにも実名は出ない。送る画像には、その答えの印（SVG の後ろのコメント
-  `<!--agentj:demo-->` / `<!--agentj:live-->`、`render::mark`）が付く。ウィンドウは canvas に描くので、撮影ツールは
-  OpenDeck が持っている画像を `get_selected_profile` で読み、そのプロファイルの AgentJ のキーがすべてデモの画像に
-  なるまで待つ。そのうえで、1秒おきに撮った2枚が同じになるまで（canvas が描き終わるまで）待って撮り、撮った後にも
-  う一度印を確かめる。先に `deploy.ps1` で入れておく
-- 後片付け: デモモードは撮る間だけ入れる（前からあったファイルは触らない）。デバッグの環境変数は、撮影用の
-  OpenDeck を起動した直後に戻す。終わったら（失敗したときも）、表示していたプロファイルを選び直して、OpenDeck が
-  持つ値と保存したファイル（`opendeck\profiles\<device>.json`）の両方で戻ったことを確かめる。ポートを開けずに
-  （トレイだけで）起動し直し、ポートで待ち受けるものがないことを TCP でも確かめる。各段階は別々に試し、どれかが
-  失敗すれば終了コード 1。ログが書けなくても後片付けは続ける
-- 絵の置き換え: 撮った絵は同じフォルダーの別名のファイルに書き、後片付けがすべて済んでから、`[IO.File]::Replace`
-  で前の絵と入れ替える（入れ替えに失敗しても前の絵は残る）。途中で失敗したら、新しい絵は捨てて前の絵のまま
-- 通信のたびに期限を付ける（応答しない WebView2 で止まり、ポートが開いたままになるのを防ぐ）
-- ポートは 127.0.0.1 だけだが、開いている間はこのコンピューターのどのプログラムからも OpenDeck を操作できる。
-  経過は `dist\screenshot.log`
-OpenDeck を止める処理は `deploy.ps1` と共通（`tools\opendeck.ps1`）。GitHub のソーシャル
+プロファイル）は、デモモードで OpenDeck のウィンドウを撮り、キーの部分を切り出したもの。デモモードでは、再描画
+（`deck::redraw`）がデモモードかどうかを最初に1回だけ読み、デスクトップ名を架空の名前に置き換えた `Snapshot`
+（`demo::snapshot`）と架空のセッションから全部のキーを描く（詳細画面の Desktop キーも）。それでも、公開する前に、
+撮った絵のすべてのキーが架空の名前になっていることを目で確かめる（入れた直後は、前の画面が残っていることがある）。
+撮影の自動化は別の Issue で扱う。GitHub のソーシャル
 プレビュー `docs/social-preview.png` は `pwsh tools\make-social-preview.ps1` で作る（Edge か Chrome の
 ヘッドレスで SVG を PNG にする）。リポジトリの Settings > Social preview から手で登録する。
 

@@ -55,10 +55,13 @@ pub fn run() -> ExitCode {
 		.map(|page| grid(&format!("Default page {}/2 (sample data)", page + 1), &default(&sample_desktops, &sample_occupants, page)))
 		.collect();
 	let grids: String = agents::keys::preview().iter().map(|(title, keys)| grid(title, keys)).collect();
+	// the page of the current desktop, as the deck shows it (in demo mode,
+	// under the made-up names, as `deck::redraw` draws it)
+	let demo = crate::demo::on();
+	let shown = if demo { crate::demo::snapshot(&snap) } else { snap.clone() };
 	let html = format!(
 		r#"<!doctype html><meta charset="utf-8"><title>AgentJ preview</title><style>{STYLE}</style>{}{sample}{grids}"#,
-		// the page of the current desktop, as the deck shows it
-		grid("Default", &default(&snap, &agents::keys::occupants(&snap, crate::demo::on()), snap.current / 5)),
+		grid("Default", &default(&shown, &agents::keys::occupants(&shown, demo), shown.current / 5)),
 	);
 	let path = std::env::current_dir().unwrap_or_default().join("preview.html");
 	match std::fs::write(&path, html) {
