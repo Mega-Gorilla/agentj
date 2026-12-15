@@ -52,6 +52,24 @@ fn look(state: State, stale: bool) -> (&'static str, &'static str, &'static str)
 	}
 }
 
+/// The colour of a session's name on a Desktop key, which sits on a dark
+/// panel: a bright one of its state's colour, so that it reads at a glance.
+pub fn name_colour(state: State, stale: bool) -> &'static str {
+	if stale {
+		return "#A1A1AA";
+	}
+	match state {
+		State::Permission => "#FB923C",
+		State::Input => "#FBBF24",
+		State::Error => "#F87171",
+		State::Done => "#4ADE80",
+		State::Working => "#F8FAFC",
+		State::Background => "#7DD3FC",
+		State::Reviewing => "#D4D4D8",
+		State::Idle => "#86EFAC",
+	}
+}
+
 /// The tool's name and its colour.
 fn tool_name(tool: Tool) -> (&'static str, &'static str) {
 	match tool {

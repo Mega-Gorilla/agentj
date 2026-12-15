@@ -102,7 +102,7 @@ mod tests {
 		assert!(pages.iter().all(|keys| keys.len() == 15));
 		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
 		// the top row: names, no tiles; desktop 3 is framed
-		assert!(has(0, 1, ">web-app<") && !has(0, 1, "<rect x=") && has(0, 2, "#FF3B30"));
+		assert!(has(0, 1, ">web-app<") && !has(0, 1, ">Claude<") && has(0, 2, "#FF3B30"));
 		// named after its sessions, the one that colours it first: review
 		// over work, work over an answer; stalled; idle alone, cut to fit
 		let first = |page: usize, key: usize, a: &str, b: &str| {
@@ -111,6 +111,12 @@ mod tests {
 		};
 		assert!(has(0, 0, ">inbox<") && first(0, 2, "api-tests", "api") && first(0, 3, "docs", "docs-review"));
 		assert!(has(1, 0, ">infra<") && has(1, 1, "…") && first(1, 2, "build-fix", "build") && has(1, 3, ">notes<"));
+		// each name in its state's colour: review, then work
+		let name = |page: usize, key: usize, colour: &str, text: &str| {
+			has(page, key, &format!(r##"fill="{colour}" dominant-baseline="central">{text}<"##))
+		};
+		assert!(name(0, 0, "#4ADE80", "inbox") && name(0, 2, "#D4D4D8", "api-tests") && name(0, 2, "#F8FAFC", "api"));
+		assert!(name(0, 1, "#FB923C", "web-app") && name(1, 0, "#A1A1AA", "infra"));
 		// the same name in Claude and in Codex once
 		assert_eq!(pages[0][1].matches(">web-app<").count(), 1);
 		assert_eq!(pages[0][4].matches(">mobile<").count(), 1);

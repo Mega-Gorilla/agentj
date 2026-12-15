@@ -29,7 +29,7 @@ use super::layout::DevicePage;
 use super::{Tool, View, prefs};
 use crate::clock::now_ms;
 use crate::deck::{ordered, send};
-use crate::desktops::{self, Occupants, Snapshot, Target};
+use crate::desktops::{self, Name, Occupants, Snapshot, Target};
 
 mod actions;
 mod demo;
@@ -138,11 +138,12 @@ fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occup
 				return None;
 			}
 			// the same name twice (one project in Claude and in Codex) once
-			let mut names: Vec<String> = Vec::new();
+			let mut names: Vec<Name> = Vec::new();
 			for i in occupancy::key_sessions(sessions, desktop) {
-				let label = sessions[i].0.label.trim();
-				if !label.is_empty() && !names.iter().any(|n| n == label) {
-					names.push(label.to_owned());
+				let s = &sessions[i].0;
+				let label = s.label.trim();
+				if !label.is_empty() && !names.iter().any(|n| n.text == label) {
+					names.push(Name { text: label.to_owned(), colour: super::render::name_colour(s.state, s.stale) });
 				}
 			}
 			Some(Occupants {

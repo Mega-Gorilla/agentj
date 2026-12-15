@@ -37,20 +37,33 @@ fn em_width(s: &str) -> f32 {
 /// Pick the largest font size (up to `max`) that fits; below `min`, cut the
 /// text and add an ellipsis.
 pub fn fit(s: &str, max: f32, min: f32) -> (String, f32) {
+	fit_width(s, TEXT_W, max, min)
+}
+
+/// `fit` for a line `room` wide.
+pub fn fit_width(s: &str, room: f32, max: f32, min: f32) -> (String, f32) {
 	let width = em_width(s).max(0.1);
-	let size = (TEXT_W / width).min(max);
+	let size = (room / width).min(max);
 	if size >= min {
 		return (s.to_owned(), size.floor());
 	}
 	let mut out = String::new();
 	for c in s.chars() {
 		let candidate = format!("{out}{c}…");
-		if em_width(&candidate) * min > TEXT_W {
+		if em_width(&candidate) * min > room {
 			break;
 		}
 		out.push(c);
 	}
 	(format!("{out}…"), min)
+}
+
+/// A line of text starting at `x`, `y` being its middle.
+pub fn left(x: f32, y: f32, size: f32, fill: &str, weight: u16, text: &str) -> String {
+	format!(
+		r#"<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" fill="{fill}" dominant-baseline="central">{}</text>"#,
+		escape(text)
+	)
 }
 
 /// A line of text centred across the key, `y` being its middle.

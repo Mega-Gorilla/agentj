@@ -1,6 +1,6 @@
 //! What the desktop keys look like.
 
-use crate::render::{HERE, centered, fit, svg};
+use crate::render::{HERE, centered, fit, fit_width, left, svg};
 
 /// The background of a desktop key.
 const PLAIN: &str = "#1E293B";
@@ -48,23 +48,39 @@ pub struct Occupants {
 	pub background: Option<&'static str>,
 	/// The names its Desktop key shows in place of the desktop's: of the
 	/// session that colours it first, idle ones last, each once.
-	pub names: Vec<String>,
+	pub names: Vec<Name>,
 }
 
-/// A desktop key: the number, and the name large under it. `name` is empty
-/// when the desktop was never renamed. `background` is the colour of the
-/// agents on it, if any (`Occupants::background`); the text is then white.
-pub fn slot(index: usize, names: &[&str], current: bool, background: Option<&str>) -> String {
+/// A name on a Desktop key, in the colour of its agent's state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Name {
+	pub text: String,
+	pub colour: &'static str,
+}
+
+/// The colour of a desktop's own name, when no agent is there.
+pub const DESKTOP_NAME: &str = "#E2E8F0";
+/// The dark panel the names sit on, on a key in an agent's colour, so that
+/// each name can take its own state's colour.
+const NAME_PANEL: &str = r##"<rect x="10" y="46" width="124" height="88" rx="6" fill="#0F172A"/>"##;
+
+/// A desktop key: the number, and under it the names, left-aligned, each
+/// (text, colour). With none (a desktop never renamed and nobody there), the
+/// number alone, large. `background` is the colour of the agents on it, if
+/// any (`Occupants::background`); the names then sit on a dark panel, the
+/// key's colour showing around it.
+pub fn slot(index: usize, names: &[(&str, &str)], current: bool, background: Option<&str>) -> String {
 	let number = (index + 1).to_string();
-	let names: Vec<&str> = names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
-	let (fill, number_paint, text_fill) = match background {
+	let names: Vec<(&str, &str)> = names.iter().map(|&(n, c)| (n.trim(), c)).filter(|(n, _)| !n.is_empty()).collect();
+	let (fill, number_paint, number_fill) = match background {
 		Some(colour) => (colour, r##"fill="#FFFFFF" fill-opacity="0.75""##, "#FFFFFF"),
-		None => (PLAIN, r##"fill="#94A3B8""##, "#E2E8F0"),
+		None => (PLAIN, r##"fill="#94A3B8""##, DESKTOP_NAME),
 	};
 	let mut inner = if names.is_empty() {
-		centered(70.0, 64.0, text_fill, 700, &number)
+		centered(70.0, 64.0, number_fill, 700, &number)
 	} else {
-		format!(r##"<text x="14" y="36" font-size="26" font-weight="700" {number_paint}>{number}</text>{}"##, name_lines(&names, text_fill))
+		let panel = if background.is_some() { NAME_PANEL } else { "" };
+		format!(r##"<text x="14" y="36" font-size="26" font-weight="700" {number_paint}>{number}</text>{panel}{}"##, name_lines(&names))
 	};
 	if current {
 		// Not only colour: a frame marks the current desktop, as on the AI keys.
@@ -78,24 +94,35 @@ pub fn slot(index: usize, names: &[&str], current: bool, background: Option<&str
 /// line counts the rest ("+2").
 pub const NAMES_PER_KEY: usize = 3;
 
-/// The names under a Desktop key's number: one large, or one per line, all
-/// in the size the longest needs.
-fn name_lines(names: &[&str], fill: &str) -> String {
-	if let [name] = names {
-		let (text, size) = fit(name, 40.0, 17.0);
-		return centered(88.0, size, fill, 700, &text);
-	}
-	let mut lines: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+/// Where the names start, and how wide they may be: inside the panel, with
+/// room for the width estimate (`em_width`) falling a little short.
+const NAME_X: f32 = 16.0;
+const NAME_W: f32 = 108.0;
+
+/// The names under a Desktop key's number, left-aligned, each in its colour:
+/// one large, or one per line, all in the size the longest needs.
+fn name_lines(names: &[(&str, &str)]) -> String {
+	let mut lines: Vec<(String, &str)> = names.iter().map(|&(n, c)| (n.to_owned(), c)).collect();
 	if lines.len() > NAMES_PER_KEY {
 		let rest = lines.len() - (NAMES_PER_KEY - 1);
 		lines.truncate(NAMES_PER_KEY - 1);
-		lines.push(format!("+{rest}"));
+		lines.push((format!("+{rest}"), "#CBD5E1"));
 	}
 	// (largest size, smallest, the first line's middle, line to line)
-	let (max, min, top, step) = if lines.len() == 2 { (24.0, 18.0, 68.0, 34.0) } else { (20.0, 16.0, 62.0, 27.0) };
-	let fitted: Vec<(String, f32)> = lines.iter().map(|n| fit(n, max, min)).collect();
-	let size = fitted.iter().map(|(_, s)| *s).fold(max, f32::min);
-	fitted.iter().enumerate().map(|(k, (text, _))| centered(top + step * k as f32, size, fill, 700, text)).collect()
+	let (max, min, top, step) = match lines.len() {
+		1 => (34.0, 17.0, 90.0, 0.0),
+		2 => (24.0, 18.0, 73.0, 34.0),
+		_ => (20.0, 16.0, 63.0, 27.0),
+	};
+	let fitted: Vec<(String, f32, &str)> = lines
+		.iter()
+		.map(|(n, c)| {
+			let (text, size) = fit_width(n, NAME_W, max, min);
+			(text, size, *c)
+		})
+		.collect();
+	let size = fitted.iter().map(|(_, s, _)| *s).fold(max, f32::min);
+	fitted.iter().enumerate().map(|(k, (text, _, colour))| left(NAME_X, top + step * k as f32, size, colour, 700, text)).collect()
 }
 
 /// A tile's width and height, and the room between two.
@@ -205,38 +232,40 @@ mod tests {
 
 	#[test]
 	fn a_desktop_key_shows_the_number_and_name_and_the_current_one_is_framed() {
-		let key = slot(2, &["api"], false, None);
+		let key = slot(2, &[("api", DESKTOP_NAME)], false, None);
 		assert!(key.contains(r##"fill="#1E293B""##) && key.contains(">3<") && key.contains(">api<"));
 		assert!(!key.contains("#FF3B30"));
 		// the current desktop: a frame, not a blue background
-		let here = slot(2, &["api"], true, None);
+		let here = slot(2, &[("api", DESKTOP_NAME)], true, None);
 		assert!(here.contains("#FF3B30") && !here.contains("#2563EB"));
 		// never renamed: the number alone, large
-		assert!(slot(0, &[" "], false, None).contains(r#"font-size="64""#));
+		assert!(slot(0, &[(" ", DESKTOP_NAME)], false, None).contains(r#"font-size="64""#));
 	}
 
 	#[test]
-	fn a_desktop_key_takes_the_colour_of_its_agents_with_white_text() {
-		let key = slot(1, &["web-app"], true, Some("#C2410C"));
+	fn a_desktop_key_takes_the_colour_of_its_agents_with_names_on_a_panel() {
+		let key = slot(1, &[("web-app", "#FB923C")], true, Some("#C2410C"));
 		assert!(key.contains(r##"<rect width="144" height="144" fill="#C2410C"/>"##));
-		assert!(
-			key.contains(r##"fill="#FFFFFF" fill-opacity="0.75">2<"##)
-				&& key.contains(r##"fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">web-app<"##)
-		);
+		// a white number on the key's colour; the name left-aligned, in its
+		// own colour, on the dark panel
+		assert!(key.contains(r##"fill="#FFFFFF" fill-opacity="0.75">2<"##) && key.contains(NAME_PANEL));
+		assert!(key.contains(r##"<text x="16" "##) && key.contains(r##"fill="#FB923C" dominant-baseline="central">web-app<"##));
+		// a plain key has no panel
+		assert!(!slot(1, &[("web", DESKTOP_NAME)], false, None).contains(NAME_PANEL));
 		// framed as the current desktop, the frame's white line inside it
 		assert!(key.contains(HERE));
 	}
 
 	#[test]
 	fn a_long_name_is_cut_to_fit() {
-		assert!(slot(6, &["とても長い日本語のデスクトップの名前です"], false, None).contains('…'));
+		assert!(slot(6, &[("とても長い日本語のデスクトップの名前です", DESKTOP_NAME)], false, None).contains('…'));
 		// several names: one per line, the same size, a long one cut
-		let two = slot(1, &["web-app", "api-tests"], false, None);
-		assert!(two.contains(">web-app<") && two.contains(">api-tests<") && two.matches(r#"font-size="24""#).count() == 2);
-		let long = slot(1, &["とても長い日本語のセッションの名前", "api", "docs"], false, None);
+		let two = slot(1, &[("web-app", "#FB923C"), ("api-tests", "#F8FAFC")], false, None);
+		assert!(two.contains(">web-app<") && two.contains(">api-tests<") && two.matches(r#"font-size="22""#).count() == 2);
+		let long = slot(1, &[("とても長い日本語のセッションの名前", "#FB923C"), ("api", "#F8FAFC"), ("docs", "#4ADE80")], false, None);
 		assert!(long.contains('…') && long.matches(r#"font-size="16""#).count() == 3);
 		// more than fit: the last line counts the rest
-		let five = slot(1, &["a", "b", "c", "d", "e"], false, None);
+		let five = slot(1, &[("a", "#FB923C"), ("b", "#F8FAFC"), ("c", "#F8FAFC"), ("d", "#F8FAFC"), ("e", "#F8FAFC")], false, None);
 		assert!(five.contains(">a<") && five.contains(">b<") && five.contains(">+3<") && !five.contains(">c<"));
 	}
 
