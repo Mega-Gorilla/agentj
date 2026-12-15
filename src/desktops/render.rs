@@ -46,29 +46,25 @@ pub struct Occupants {
 	/// The colour of its Desktop key: that of the session that colours it;
 	/// `None` keeps the key plain.
 	pub background: Option<&'static str>,
-	/// The name its Desktop key shows in place of the desktop's: that of the
-	/// session that colours it, or of an idle one.
-	pub name: String,
+	/// The names its Desktop key shows in place of the desktop's: of the
+	/// session that colours it first, idle ones last, each once.
+	pub names: Vec<String>,
 }
 
 /// A desktop key: the number, and the name large under it. `name` is empty
 /// when the desktop was never renamed. `background` is the colour of the
 /// agents on it, if any (`Occupants::background`); the text is then white.
-pub fn slot(index: usize, name: &str, current: bool, background: Option<&str>) -> String {
+pub fn slot(index: usize, names: &[&str], current: bool, background: Option<&str>) -> String {
 	let number = (index + 1).to_string();
-	let name = name.trim();
+	let names: Vec<&str> = names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
 	let (fill, number_paint, text_fill) = match background {
 		Some(colour) => (colour, r##"fill="#FFFFFF" fill-opacity="0.75""##, "#FFFFFF"),
 		None => (PLAIN, r##"fill="#94A3B8""##, "#E2E8F0"),
 	};
-	let mut inner = if name.is_empty() {
+	let mut inner = if names.is_empty() {
 		centered(70.0, 64.0, text_fill, 700, &number)
 	} else {
-		let (text, size) = fit(name, 40.0, 17.0);
-		format!(
-			r##"<text x="14" y="36" font-size="26" font-weight="700" {number_paint}>{number}</text>{}"##,
-			centered(88.0, size, text_fill, 700, &text)
-		)
+		format!(r##"<text x="14" y="36" font-size="26" font-weight="700" {number_paint}>{number}</text>{}"##, name_lines(&names, text_fill))
 	};
 	if current {
 		// Not only colour: a frame marks the current desktop, as on the AI keys.
@@ -76,6 +72,30 @@ pub fn slot(index: usize, name: &str, current: bool, background: Option<&str>) -
 		inner.push_str(HERE);
 	}
 	svg(fill, &inner)
+}
+
+/// How many names a Desktop key shows under its number. With more, the last
+/// line counts the rest ("+2").
+pub const NAMES_PER_KEY: usize = 3;
+
+/// The names under a Desktop key's number: one large, or one per line, all
+/// in the size the longest needs.
+fn name_lines(names: &[&str], fill: &str) -> String {
+	if let [name] = names {
+		let (text, size) = fit(name, 40.0, 17.0);
+		return centered(88.0, size, fill, 700, &text);
+	}
+	let mut lines: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+	if lines.len() > NAMES_PER_KEY {
+		let rest = lines.len() - (NAMES_PER_KEY - 1);
+		lines.truncate(NAMES_PER_KEY - 1);
+		lines.push(format!("+{rest}"));
+	}
+	// (largest size, smallest, the first line's middle, line to line)
+	let (max, min, top, step) = if lines.len() == 2 { (24.0, 18.0, 68.0, 34.0) } else { (20.0, 16.0, 62.0, 27.0) };
+	let fitted: Vec<(String, f32)> = lines.iter().map(|n| fit(n, max, min)).collect();
+	let size = fitted.iter().map(|(_, s)| *s).fold(max, f32::min);
+	fitted.iter().enumerate().map(|(k, (text, _))| centered(top + step * k as f32, size, fill, 700, text)).collect()
 }
 
 /// A tile's width and height, and the room between two.
@@ -185,19 +205,19 @@ mod tests {
 
 	#[test]
 	fn a_desktop_key_shows_the_number_and_name_and_the_current_one_is_framed() {
-		let key = slot(2, "api", false, None);
+		let key = slot(2, &["api"], false, None);
 		assert!(key.contains(r##"fill="#1E293B""##) && key.contains(">3<") && key.contains(">api<"));
 		assert!(!key.contains("#FF3B30"));
 		// the current desktop: a frame, not a blue background
-		let here = slot(2, "api", true, None);
+		let here = slot(2, &["api"], true, None);
 		assert!(here.contains("#FF3B30") && !here.contains("#2563EB"));
 		// never renamed: the number alone, large
-		assert!(slot(0, " ", false, None).contains(r#"font-size="64""#));
+		assert!(slot(0, &[" "], false, None).contains(r#"font-size="64""#));
 	}
 
 	#[test]
 	fn a_desktop_key_takes_the_colour_of_its_agents_with_white_text() {
-		let key = slot(1, "web-app", true, Some("#C2410C"));
+		let key = slot(1, &["web-app"], true, Some("#C2410C"));
 		assert!(key.contains(r##"<rect width="144" height="144" fill="#C2410C"/>"##));
 		assert!(
 			key.contains(r##"fill="#FFFFFF" fill-opacity="0.75">2<"##)
@@ -209,7 +229,15 @@ mod tests {
 
 	#[test]
 	fn a_long_name_is_cut_to_fit() {
-		assert!(slot(6, "とても長い日本語のデスクトップの名前です", false, None).contains('…'));
+		assert!(slot(6, &["とても長い日本語のデスクトップの名前です"], false, None).contains('…'));
+		// several names: one per line, the same size, a long one cut
+		let two = slot(1, &["web-app", "api-tests"], false, None);
+		assert!(two.contains(">web-app<") && two.contains(">api-tests<") && two.matches(r#"font-size="24""#).count() == 2);
+		let long = slot(1, &["とても長い日本語のセッションの名前", "api", "docs"], false, None);
+		assert!(long.contains('…') && long.matches(r#"font-size="16""#).count() == 3);
+		// more than fit: the last line counts the rest
+		let five = slot(1, &["a", "b", "c", "d", "e"], false, None);
+		assert!(five.contains(">a<") && five.contains(">b<") && five.contains(">+3<") && !five.contains(">c<"));
 	}
 
 	#[test]
@@ -218,7 +246,7 @@ mod tests {
 			rows: vec![row("Claude", vec![ORANGE, DARK], 0), row("Codex", vec![DARK], 0)],
 			attention: true,
 			background: None,
-			name: String::new(),
+			names: Vec::new(),
 		};
 		let key = agents(Some(&o));
 		assert_eq!(key.matches("<rect x=").count(), 3);
@@ -230,7 +258,7 @@ mod tests {
 			rows: vec![row("Claude", vec![], 0), row("Codex", vec![DARK], 0)],
 			attention: false,
 			background: None,
-			name: String::new(),
+			names: Vec::new(),
 		};
 		let key = agents(Some(&codex_only));
 		assert!(!key.contains(">Claude<") && key.contains(r#"y="83""#));
@@ -244,7 +272,7 @@ mod tests {
 			rows: vec![row("Claude", vec![ORANGE, DARK, DARK], 9), row("Codex", vec![], 0)],
 			attention: true,
 			background: None,
-			name: String::new(),
+			names: Vec::new(),
 		};
 		assert!(agents(Some(&o)).contains(">+9<"));
 		assert!(tile_x(TILES_PER_ROW - 1) + TILE_W <= 144.0 - 6.0);

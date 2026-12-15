@@ -137,12 +137,19 @@ fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occup
 			if t.is_empty() {
 				return None;
 			}
-			let name = occupancy::key_session(sessions, desktop).map(|i| sessions[i].0.label.clone()).unwrap_or_default();
+			// the same name twice (one project in Claude and in Codex) once
+			let mut names: Vec<String> = Vec::new();
+			for i in occupancy::key_sessions(sessions, desktop) {
+				let label = sessions[i].0.label.trim();
+				if !label.is_empty() && !names.iter().any(|n| n == label) {
+					names.push(label.to_owned());
+				}
+			}
 			Some(Occupants {
 				rows: vec![super::render::tool_row(Tool::Claude, &t.claude), super::render::tool_row(Tool::Codex, &t.codex)],
 				attention: t.attention(),
 				background: t.key_state().map(|(state, stale)| super::render::desktop_colour(state, stale)),
-				name,
+				names,
 			})
 		})
 		.collect()

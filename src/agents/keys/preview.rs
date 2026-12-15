@@ -103,10 +103,17 @@ mod tests {
 		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
 		// the top row: names, no tiles; desktop 3 is framed
 		assert!(has(0, 1, ">web-app<") && !has(0, 1, "<rect x=") && has(0, 2, "#FF3B30"));
-		// each named after the session that colours it: review over work,
-		// work over an answer, input; stalled; idle alone, cut to fit
-		assert!(has(0, 0, ">inbox<") && has(0, 2, ">api-tests<") && has(0, 3, ">docs<") && has(0, 4, ">mobile<"));
-		assert!(has(1, 0, ">infra<") && has(1, 1, "…") && has(1, 2, ">build-fix<") && has(1, 3, ">notes<"));
+		// named after its sessions, the one that colours it first: review
+		// over work, work over an answer; stalled; idle alone, cut to fit
+		let first = |page: usize, key: usize, a: &str, b: &str| {
+			let k = &pages[page][key];
+			matches!((k.find(&format!(">{a}<")), k.find(&format!(">{b}<"))), (Some(x), Some(y)) if x < y)
+		};
+		assert!(has(0, 0, ">inbox<") && first(0, 2, "api-tests", "api") && first(0, 3, "docs", "docs-review"));
+		assert!(has(1, 0, ">infra<") && has(1, 1, "…") && first(1, 2, "build-fix", "build") && has(1, 3, ">notes<"));
+		// the same name in Claude and in Codex once
+		assert_eq!(pages[0][1].matches(">web-app<").count(), 1);
+		assert_eq!(pages[0][4].matches(">mobile<").count(), 1);
 		// nobody there: the desktop's own name (here only its number)
 		assert!(has(1, 4, ">10<"));
 		// each in the colour of the session that colours it: an answer alone

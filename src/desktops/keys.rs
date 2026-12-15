@@ -123,8 +123,11 @@ fn slot_face(snap: &Snapshot, index: usize, occupants: &[Option<Occupants>]) -> 
 	let Some(desktop_name) = snap.names.get(index) else { return crate::render::empty() };
 	// With agents there, their name and colour; without, the desktop's name.
 	match occupants.get(index).and_then(Option::as_ref) {
-		Some(o) => render::slot(index, &o.name, index == snap.current, o.background),
-		None => render::slot(index, desktop_name, index == snap.current, None),
+		Some(o) => {
+			let names: Vec<&str> = o.names.iter().map(String::as_str).collect();
+			render::slot(index, &names, index == snap.current, o.background)
+		}
+		None => render::slot(index, &[desktop_name.as_str()], index == snap.current, None),
 	}
 }
 

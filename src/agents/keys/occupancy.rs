@@ -78,16 +78,16 @@ pub fn tally(sessions: &[(View, usize)], desktops: usize) -> Vec<Tally> {
 	out
 }
 
-/// The session whose name a Desktop key shows, as an index into `sessions`:
-/// the one that colours it (`key_rank`), or with only idle ones there, an
-/// idle one; within one state, the one that has been in it longest.
-pub fn key_session(sessions: &[(View, usize)], desktop: usize) -> Option<usize> {
-	sessions
-		.iter()
-		.enumerate()
-		.filter(|(_, (_, d))| *d == desktop)
-		.min_by_key(|(_, (s, _))| (key_rank((s.state, s.stale)).unwrap_or((4, s.state.urgency())), s.since))
-		.map(|(i, _)| i)
+/// The sessions whose names a Desktop key shows, as indexes into `sessions`,
+/// in the order it shows them: the one that colours it (`key_rank`) first,
+/// idle ones last; within one state, the one that has been in it longest.
+pub fn key_sessions(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> {
+	let mut here: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1 == desktop).collect();
+	here.sort_by_key(|&i| {
+		let s = &sessions[i].0;
+		(key_rank((s.state, s.stale)).unwrap_or((4, s.state.urgency())), s.since)
+	});
+	here
 }
 
 /// The session on a desktop to go to: the most pressing there, as an index
@@ -199,7 +199,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_desktop_key_is_named_after_the_session_that_colours_it() {
+	fn the_desktop_key_names_the_session_that_colours_it_first() {
 		let mut sessions = vec![
 			session(Tool::Claude, State::Done, false, 0),
 			session(Tool::Codex, State::Working, false, 0),
@@ -209,10 +209,10 @@ mod tests {
 		sessions[2].0.since = 20;
 		sessions[3].0.since = 10;
 		// work over an answer, as for the colour
-		assert_eq!(key_session(&sessions, 0), Some(1));
-		// idle alone: the one idle longest
-		assert_eq!(key_session(&sessions, 1), Some(3));
-		assert_eq!(key_session(&sessions, 2), None);
+		assert_eq!(key_sessions(&sessions, 0), [1, 0]);
+		// idle alone: the one idle longest first
+		assert_eq!(key_sessions(&sessions, 1), [3, 2]);
+		assert!(key_sessions(&sessions, 2).is_empty());
 	}
 
 	#[test]
