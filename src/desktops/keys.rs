@@ -30,7 +30,7 @@ use openaction::*;
 
 use super::paging::Page;
 use super::{ListFaces, Occupants, Snapshot, Target, get, render};
-use crate::deck::{self, Release, appeared, describe, forget, key_action, ordered, redraw_all, send};
+use crate::deck::{self, KeyUp, Release, appeared, describe, forget, key_action, ordered, redraw_all, send};
 
 const SLOT: ActionUuid = "io.github.mega-gorilla.agentj.slot";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.slotagents";
@@ -108,13 +108,10 @@ pub async fn list_sizes() -> HashMap<String, usize> {
 	device_keys().await.into_iter().map(|(id, keys)| (id, keys.slots.len() + keys.agents.len())).collect()
 }
 
-/// The position of `instance` among its device's keys for a list, and how
-/// many there are.
-async fn list_place(instance: &Instance) -> Option<(usize, usize)> {
+/// The position of `instance` among its device's keys for a list.
+async fn list_place(instance: &Instance) -> Option<usize> {
 	let devices = device_keys().await;
-	let keys = devices.get(&instance.device_id)?;
-	let k = keys.list_keys().position(|s| s.instance_id == instance.instance_id)?;
-	Some((k, keys.slots.len() + keys.agents.len()))
+	devices.get(&instance.device_id)?.list_keys().position(|s| s.instance_id == instance.instance_id)
 }
 
 async fn device_keys() -> HashMap<String, DeviceKeys> {
@@ -267,13 +264,20 @@ impl Action for SlotAction {
 	async fn will_disappear(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		forget(instance).await;
 		// leaving the profile closes the list
-		deck::close_list(&instance.device_id);
+		deck::leave_list(&instance.device_id);
+		Ok(())
+	}
+
+	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		deck::list_key_down(&instance.device_id, &instance.instance_id);
 		Ok(())
 	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if press_list(instance).await {
-			return Ok(());
+		match deck::list_key_up(&instance.device_id, &instance.instance_id) {
+			KeyUp::List => return press_list(instance).await,
+			KeyUp::Nothing => return Ok(()),
+			KeyUp::Usual => {}
 		}
 		let snap = get().snapshot();
 		match place(instance, SLOT, &snap).await {
@@ -284,18 +288,14 @@ impl Action for SlotAction {
 	}
 }
 
-/// A press on `instance`, one of its device's keys for a list, while a list
-/// is open there: the list's (`deck::press_list`). Returns whether a list was
-/// open.
-async fn press_list(instance: &Instance) -> bool {
-	if !deck::list_open(&instance.device_id) {
-		return false;
-	}
-	if let Some((k, size)) = list_place(instance).await {
-		deck::press_list(&instance.device_id, size, k);
+/// A press of `instance`, one of its device's keys for a list, on the list
+/// open there (`deck::press_list`).
+async fn press_list(instance: &Instance) -> OpenActionResult<()> {
+	if let Some(k) = list_place(instance).await {
+		deck::press_list(&instance.device_id, k);
 	}
 	redraw_all().await;
-	true
+	Ok(())
 }
 
 /// The sessions on the desktop of the Desktop key above. Like the Desktop
@@ -313,33 +313,37 @@ impl Action for AgentsAction {
 
 	async fn will_disappear(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		forget(instance).await;
-		deck::close_list(&instance.device_id);
+		deck::leave_list(&instance.device_id);
 		Ok(())
 	}
 
-	/// Held long enough, the key opens the list of its desktop's sessions
-	/// (without waiting for the release). Not while a list is open: then the
-	/// key is the list's.
+	/// Held long enough, the key opens the list of the sessions on the
+	/// desktop it showed as it went down (without waiting for the release):
+	/// kept by GUID, as the page may turn during the hold. On an open list,
+	/// the key is the list's.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if deck::list_open(&instance.device_id) {
+		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
+		if deck::list_key_down(&device, &key) {
 			return Ok(());
 		}
-		let press = deck::desktop_agents_down(&instance.instance_id);
-		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
+		let snap = get().snapshot();
+		let desktop = match place(instance, AGENTS, &snap).await {
+			(page, Some(k)) => snap.ids.get(page.desktop(k)).cloned(),
+			_ => None,
+		};
+		let press = deck::desktop_agents_down(&device, &key);
 		tokio::spawn(async move {
 			tokio::time::sleep(deck::LONG_PRESS).await;
-			if !deck::desktop_agents_held(&key, press) {
+			if !deck::desktop_agents_held(&device, &key, press) {
 				return;
 			}
-			let snap = get().snapshot();
-			let devices = device_keys().await;
-			let Some(keys) = devices.get(&device) else { return };
-			let Some(k) = keys.agents.iter().position(|a| a.instance_id == key) else { return };
-			let desktop = page_on(&device, keys, &snap).desktop(k);
-			if desktop < snap.count() && deck::open_list(&device, desktop) {
+			if desktop.as_deref().is_some_and(|d| deck::open_list(&device, d)) {
 				redraw_all().await;
-			} else if let Some(instance) = keys.agents.get(k) {
-				log::info!("desktop agents key held on desktop {}: nobody there", desktop + 1);
+				return;
+			}
+			log::info!("desktop agents key held: no list (no desktop there any more, or nobody on it)");
+			let devices = device_keys().await;
+			if let Some(instance) = devices.get(&device).and_then(|keys| keys.agents.iter().find(|a| a.instance_id == key)) {
 				let _ = instance.show_alert().await;
 			}
 		});
@@ -347,11 +351,14 @@ impl Action for AgentsAction {
 	}
 
 	/// A short press: go to the session that most needs the user. The end of
-	/// a hold does nothing; with a list open, the key is the list's.
+	/// a hold does nothing; on an open list, the key is the list's.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let release = deck::desktop_agents_up(&instance.instance_id);
-		if release == Release::Long || press_list(instance).await || release == Release::Stray {
-			return Ok(());
+		let release = deck::desktop_agents_up(&instance.device_id, &instance.instance_id);
+		match deck::list_key_up(&instance.device_id, &instance.instance_id) {
+			KeyUp::List => return press_list(instance).await,
+			KeyUp::Nothing => return Ok(()),
+			KeyUp::Usual if release != Release::Short => return Ok(()),
+			KeyUp::Usual => {}
 		}
 		let snap = get().snapshot();
 		match place(instance, AGENTS, &snap).await {
@@ -367,11 +374,16 @@ key_action!(InfoAction {
 	const UUID: ActionUuid = INFO;
 	type Settings = serde_json::Value;
 
+	/// With a list open, it shows the listed desktop, and a press keeps the
+	/// list open for another while.
+	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		Ok(())
+	}
+
 	/// Re-read the desktops, and turn back to the page of the current one.
-	/// With a list open, it shows the listed desktop and does nothing else.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if deck::list_open(&instance.device_id) {
-			deck::touch_list(&instance.device_id);
+		if deck::list_key_up(&instance.device_id, &instance.instance_id) != KeyUp::Usual {
 			return Ok(());
 		}
 		get().refresh();
@@ -386,9 +398,15 @@ key_action!([const NEXT_DIR: bool] StepAction<NEXT_DIR> {
 	const UUID: ActionUuid = if NEXT_DIR { NEXT } else { PREV };
 	type Settings = serde_json::Value;
 
+	/// Dark while a list is open, and does nothing.
+	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		Ok(())
+	}
+
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if deck::list_open(&instance.device_id) {
-			return Ok(()); // dark while a list is open
+		if deck::list_key_up(&instance.device_id, &instance.instance_id) != KeyUp::Usual {
+			return Ok(());
 		}
 		get().switch(if NEXT_DIR { Target::Next } else { Target::Prev });
 		Ok(())
@@ -401,13 +419,21 @@ key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
 	const UUID: ActionUuid = if NEXT_DIR { PAGE_NEXT } else { PAGE_PREV };
 	type Settings = serde_json::Value;
 
+	/// With a list open, the list's page.
+	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		deck::list_key_down(&instance.device_id, &instance.instance_id);
+		Ok(())
+	}
+
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if deck::list_open(&instance.device_id) {
-			if let Some(&size) = list_sizes().await.get(&instance.device_id) {
-				deck::turn_list(&instance.device_id, size, NEXT_DIR);
+		match deck::list_key_up(&instance.device_id, &instance.instance_id) {
+			KeyUp::List => {
+				deck::turn_list(&instance.device_id, NEXT_DIR);
+				redraw_all().await;
+				return Ok(());
 			}
-			redraw_all().await;
-			return Ok(());
+			KeyUp::Nothing => return Ok(()),
+			KeyUp::Usual => {}
 		}
 		let snap = get().snapshot();
 		let devices = device_keys().await;

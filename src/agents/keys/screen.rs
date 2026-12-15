@@ -10,6 +10,7 @@
 //! A plugin cannot switch profiles in OpenDeck, so a screen is drawn over the
 //! keys that are there. Either closes by itself after `IDLE` without a press.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// A screen closes by itself after this long without a press.
@@ -103,14 +104,17 @@ struct Held {
 	long: bool,
 }
 
-/// The presses of the keys that can be held: the summary key and the session
-/// keys. Each press is numbered, so that the timer of a press that has ended
-/// does not turn a later press into a hold.
+/// The presses of the keys that can be held: the summary key, the session
+/// keys, and the Desktop Agents keys. Each press is numbered, so that the
+/// timer of a press that has ended does not turn a later press into a hold.
 #[derive(Debug, Default)]
 pub struct Presses {
 	count: u64,
 	summary: Option<u64>,
 	session: Option<Held>,
+	/// The Desktop Agents key held on each device, by device: one device's
+	/// presses never end or take over another's.
+	agents: HashMap<String, Held>,
 }
 
 impl Presses {
@@ -166,6 +170,38 @@ impl Presses {
 			None => Release::Stray,
 		}
 	}
+
+	/// Desktop Agents key `key` of `device` went down, in place of any other
+	/// press of one there. Returns the press, for `agents_held`.
+	pub fn agents_down(&mut self, device: &str, key: &str) -> u64 {
+		let press = self.next();
+		self.agents.insert(device.to_owned(), Held { key: key.to_owned(), press, long: false });
+		press
+	}
+
+	/// `LONG_PRESS` after Desktop Agents key `key` of `device` went down:
+	/// whether it is still that press, now a hold.
+	pub fn agents_held(&mut self, device: &str, key: &str, press: u64) -> bool {
+		match self.agents.get_mut(device) {
+			Some(held) if held.key == key && held.press == press && !held.long => {
+				held.long = true;
+				true
+			}
+			_ => false, // let go, or another key pressed there, meanwhile
+		}
+	}
+
+	/// Desktop Agents key `key` of `device` went up. The press of another key
+	/// there is left as it is.
+	pub fn agents_up(&mut self, device: &str, key: &str) -> Release {
+		if self.agents.get(device).is_none_or(|h| h.key != key) {
+			return Release::Stray;
+		}
+		match self.agents.remove(device) {
+			Some(Held { long: true, .. }) => Release::Long,
+			_ => Release::Short,
+		}
+	}
 }
 
 #[cfg(test)]
@@ -193,6 +229,28 @@ mod tests {
 		assert!(!screen.settings_open(now));
 		assert_eq!(screen.detail(now), Some(("A".to_owned(), "s".to_owned())));
 		assert_eq!(screen.detail(now + IDLE * 2), None);
+	}
+
+	#[test]
+	fn desktop_agents_presses_are_each_devices_own() {
+		let mut presses = Presses::default();
+		// a hold on A, while keys of B and an AI Session key come and go
+		let a = presses.agents_down("A", "k");
+		let b = presses.agents_down("B", "k");
+		presses.session_down("s");
+		assert_eq!(presses.agents_up("B", "k"), Release::Short);
+		assert!(presses.agents_held("A", "k", a));
+		assert!(!presses.agents_held("B", "k", b));
+		assert_eq!(presses.agents_up("A", "k"), Release::Long);
+		assert_eq!(presses.session_up("s"), Release::Short);
+		// another key of A pressed meanwhile: the first is no hold, and its
+		// release leaves the second's press alone
+		let first = presses.agents_down("A", "k");
+		presses.agents_down("A", "j");
+		assert!(!presses.agents_held("A", "k", first));
+		assert_eq!(presses.agents_up("A", "k"), Release::Stray);
+		assert_eq!(presses.agents_up("A", "j"), Release::Short);
+		assert_eq!(presses.agents_up("A", "j"), Release::Stray);
 	}
 
 	#[test]

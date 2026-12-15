@@ -111,7 +111,7 @@ pub fn list_sample() -> Vec<(String, Vec<String>)> {
 	let desktop = crate::demo::DESKTOP_NAMES.len() + 1;
 	let now = std::time::Instant::now();
 	let mut lists = super::list::Lists::default();
-	lists.open("preview", desktop, &snap, &sessions, now);
+	lists.open("preview", &snap.ids[desktop], &snap, &sessions, now);
 	let shown = lists.update(&snap, &sessions, now).remove("preview").expect("sessions on the sample desktop");
 	let scene = Scene { sessions: &sessions, snap: &snap, now: 0, prefs: Prefs::default(), swept: None };
 	let pages = shown.pages(10);

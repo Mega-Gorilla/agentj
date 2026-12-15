@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use openaction::{ActionUuid, Instance, InstanceId, visible_instances};
 
 use self::face::{Faces, Overlay, Scene};
-use self::list::Lists;
+use self::list::{Drawn, Lists, Pick};
 use self::screen::{Presses, Screen};
 use super::layout::DevicePage;
 use super::{Tool, View, prefs};
@@ -46,8 +46,9 @@ mod preview;
 mod screen;
 
 pub use self::actions::register;
+pub use self::list::KeyUp;
 pub use self::preview::{desktops_sample, list_sample, preview, refresh_sample};
-pub use self::screen::{LONG_PRESS, Release};
+pub use self::screen::{IDLE, LONG_PRESS, Release};
 
 const AGENT: ActionUuid = "io.github.mega-gorilla.agentj.agent";
 const AGENTS: ActionUuid = "io.github.mega-gorilla.agentj.agents";
@@ -194,27 +195,28 @@ pub fn go_to_agents_on(desktop: usize) {
 	}
 }
 
-/// A Desktop Agents key went down (`key`, its instance). Returns the press,
-/// for `desktop_agents_held`.
-pub fn desktop_agents_down(key: &str) -> u64 {
-	keys().presses.session_down(key)
+/// Desktop Agents key `key` of `device` went down. Returns the press, for
+/// `desktop_agents_held`.
+pub fn desktop_agents_down(device: &str, key: &str) -> u64 {
+	keys().presses.agents_down(device, key)
 }
 
 /// `screen::LONG_PRESS` after a Desktop Agents key went down: whether it is
 /// still that press, now a hold.
-pub fn desktop_agents_held(key: &str, press: u64) -> bool {
-	keys().presses.session_held(key, press)
+pub fn desktop_agents_held(device: &str, key: &str, press: u64) -> bool {
+	keys().presses.agents_held(device, key, press)
 }
 
 /// A Desktop Agents key went up: a press, the end of a hold, or neither.
-pub fn desktop_agents_up(key: &str) -> Release {
-	keys().presses.session_up(key)
+pub fn desktop_agents_up(device: &str, key: &str) -> Release {
+	keys().presses.agents_up(device, key)
 }
 
-/// A Desktop Agents key was held: open the list of the sessions on desktop
-/// `desktop` on `device`, closing a detail screen open there. Returns false,
-/// opening nothing, when nobody is on that desktop.
-pub fn open_list(device: &str, desktop: usize) -> bool {
+/// A Desktop Agents key was held: open the list of the sessions on the
+/// desktop with GUID `desktop` on `device`, closing a detail screen open
+/// there. Returns false, opening nothing, when that desktop has gone or
+/// nobody is on it.
+pub fn open_list(device: &str, desktop: &str) -> bool {
 	let snap = desktops::get().snapshot();
 	let sessions = agent_view(&snap);
 	let mut keys = keys();
@@ -225,70 +227,58 @@ pub fn open_list(device: &str, desktop: usize) -> bool {
 	if keys.screen.detail_on(device, now) {
 		keys.screen = Screen::Keys;
 	}
-	log::info!("desktop agents key held: list of desktop {} on {device}", desktop + 1);
+	log::info!("desktop agents key held: list on {device}");
 	true
 }
 
-/// Whether a list is open on `device`: then its Desktops keys are the list's.
-pub fn list_open(device: &str) -> bool {
-	keys().lists.is_open(device, Instant::now())
-}
-
+/// The list on `device` closes (Close).
 pub fn close_list(device: &str) {
 	keys().lists.close(device);
 }
 
-/// The key at `position` of the list on `device`, which has `size` keys for
-/// it, was pressed: go to that session and close the list. A key whose
-/// session has left does nothing but keep the list open. Returns false when
-/// no list is open there.
-pub fn press_list(device: &str, size: usize, position: usize) -> bool {
-	let snap = desktops::get().snapshot();
-	let sessions = agent_view(&snap);
-	let now = Instant::now();
-	let mut keys = keys();
-	let Some(shown) = keys.lists.update(&snap, &sessions, now).remove(device) else { return false };
-	let page = keys.lists.get(device, now).map_or(0, |l| l.page.min(shown.pages(size) - 1));
-	match shown.page(page, size).get(position).copied().flatten() {
-		Some(i) => {
-			keys.lists.close(device);
-			drop(keys);
-			let (view, desktop) = &sessions[i];
-			log::info!("list: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
-			jump_to(view, *desktop);
-		}
-		None => keys.lists.touch(device, now),
-	}
-	true
+/// The Desktops profile left `device`: its list closes.
+pub fn leave_list(device: &str) {
+	keys().lists.leave(device);
 }
 
-/// A page arrow on `device`, which has `size` keys for the list, was pressed
-/// while a list is open: turn the list's page. Returns false when no list is
-/// open there.
-pub fn turn_list(device: &str, size: usize, next: bool) -> bool {
-	let snap = desktops::get().snapshot();
-	let sessions = agent_view(&snap);
-	let now = Instant::now();
-	let mut keys = keys();
-	let Some(shown) = keys.lists.update(&snap, &sessions, now).remove(device) else { return false };
-	keys.lists.touch(device, now);
-	if let Some(list) = keys.lists.get(device, now) {
-		let pages = shown.pages(size);
-		let page = list.page.min(pages - 1);
-		list.page = if next { (page + 1).min(pages - 1) } else { page.saturating_sub(1) };
-	}
-	true
+/// Key `key` of `device`'s Desktops profile went down: on an open list, the
+/// press is the list's, and the list stays open for another `IDLE`. Returns
+/// whether it is.
+pub fn list_key_down(device: &str, key: &str) -> bool {
+	keys().lists.key_down(device, key, Instant::now())
 }
 
-/// A press on the open list that does not pick a session (Desktop Info): it
-/// stays open for another `screen::IDLE`.
-pub fn touch_list(device: &str) {
-	keys().lists.touch(device, Instant::now());
+/// Key `key` of `device`'s Desktops profile went up: what that does.
+pub fn list_key_up(device: &str, key: &str) -> KeyUp {
+	keys().lists.key_up(device, key)
+}
+
+/// The key at `position` of the list on `device` was pressed: go to the
+/// session it shows and close the list. A dark key, or one whose session
+/// has left, does nothing.
+pub fn press_list(device: &str, position: usize) {
+	let snap = desktops::get().snapshot();
+	let sessions = agent_view(&snap);
+	let mut keys = keys();
+	if let Pick::Session(i) = keys.lists.pick(device, position, &snap, &sessions) {
+		keys.lists.close(device);
+		drop(keys);
+		let (view, desktop) = &sessions[i];
+		log::info!("list: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
+		jump_to(view, *desktop);
+	}
+}
+
+/// A page arrow on `device` was pressed while a list is open: turn the
+/// list's page.
+pub fn turn_list(device: &str, next: bool) {
+	keys().lists.turn(device, next);
 }
 
 /// What the open lists show, by device, for a redraw: `sizes` gives each
 /// device's keys for a list (`desktops::keys::list_sizes`). Lists whose
-/// desktop or sessions have all gone close here.
+/// desktop or sessions have all gone, or left alone for `IDLE`, close here,
+/// and what each list's keys show is kept for its presses.
 pub fn lists(snap: &Snapshot, shown: &Shown, sizes: &HashMap<String, usize>) -> HashMap<String, ListFaces> {
 	let sessions = shown.0.as_slice();
 	let now = Instant::now();
@@ -298,13 +288,13 @@ pub fn lists(snap: &Snapshot, shown: &Shown, sizes: &HashMap<String, usize>) -> 
 	open.into_iter()
 		.map(|(device, list)| {
 			let size = sizes.get(&device).copied().unwrap_or(0);
-			let page = match keys.lists.get(&device, now) {
-				Some(l) => {
-					l.page = l.page.min(list.pages(size) - 1);
-					l.page
-				}
-				None => 0,
-			};
+			let pages = list.pages(size);
+			let page = keys.lists.get(&device).map_or(0, |l| {
+				l.page = l.page.min(pages - 1);
+				l.page
+			});
+			let ids = list.page(page, size).into_iter().map(|pick| pick.map(|i| sessions[i].0.id.clone())).collect();
+			keys.lists.drawn(&device, Drawn { keys: ids, pages });
 			let faces = face::list_faces(&scene, &list, page, size);
 			(device, faces)
 		})
@@ -362,7 +352,7 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 		});
 		let swept = keys.swept.filter(|(at, _)| at.elapsed() < SWEPT_SHOWN).map(|(_, removed)| removed);
 		// devices showing a list: their refresh key (on the Desktops profile) closes it
-		let listed: HashSet<String> = keys.lists.devices(now);
+		let listed: HashSet<String> = keys.lists.devices();
 		(settings, detail, swept, listed)
 	};
 	let scene = Scene { sessions, snap, now: now_ms(), prefs: prefs::get(), swept };
