@@ -33,37 +33,46 @@ pub struct ToolRow {
 	pub more: usize,
 }
 
-/// The agents on one desktop, as its Desktop Agents key shows them. The
-/// agents' side fills it in (`agents::keys::occupants`), so that this module
-/// knows nothing of sessions or their states.
+/// The agents on one desktop, as its keys show them. The agents' side fills
+/// it in (`agents::keys::occupants`), so that this module knows nothing of
+/// sessions or their states.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Occupants {
-	/// The Claude row, then the Codex row, always in the same place. A row
-	/// with no tile is left blank.
+	/// The Claude row, then the Codex row of its Desktop Agents key, always in
+	/// the same place. A row with no tile is left blank.
 	pub rows: Vec<ToolRow>,
 	/// A session here waits for the user: lights the page arrows toward it.
 	pub attention: bool,
+	/// The colour of its Desktop key: that of the session that colours it;
+	/// `None` keeps the key plain.
+	pub background: Option<&'static str>,
 }
 
 /// A desktop key: the number, and the name large under it. `name` is empty
-/// when the desktop was never renamed.
-pub fn slot(index: usize, name: &str, current: bool) -> String {
+/// when the desktop was never renamed. `background` is the colour of the
+/// agents on it, if any (`Occupants::background`); the text is then white.
+pub fn slot(index: usize, name: &str, current: bool, background: Option<&str>) -> String {
 	let number = (index + 1).to_string();
 	let name = name.trim();
+	let (fill, number_paint, text_fill) = match background {
+		Some(colour) => (colour, r##"fill="#FFFFFF" fill-opacity="0.75""##, "#FFFFFF"),
+		None => (PLAIN, r##"fill="#94A3B8""##, "#E2E8F0"),
+	};
 	let mut inner = if name.is_empty() {
-		centered(70.0, 64.0, "#E2E8F0", 700, &number)
+		centered(70.0, 64.0, text_fill, 700, &number)
 	} else {
 		let (text, size) = fit(name, 40.0, 17.0);
 		format!(
-			r##"<text x="14" y="36" font-size="26" font-weight="700" fill="#94A3B8">{number}</text>{}"##,
-			centered(88.0, size, "#E2E8F0", 700, &text)
+			r##"<text x="14" y="36" font-size="26" font-weight="700" {number_paint}>{number}</text>{}"##,
+			centered(88.0, size, text_fill, 700, &text)
 		)
 	};
 	if current {
 		// Not only colour: a frame marks the current desktop, as on the AI keys.
+		// Its white inner line keeps it visible on the orange and red keys.
 		inner.push_str(HERE);
 	}
-	svg(PLAIN, &inner)
+	svg(fill, &inner)
 }
 
 /// A tile's width and height, and the room between two.
@@ -173,31 +182,45 @@ mod tests {
 
 	#[test]
 	fn a_desktop_key_shows_the_number_and_name_and_the_current_one_is_framed() {
-		let key = slot(2, "api", false);
+		let key = slot(2, "api", false, None);
 		assert!(key.contains(r##"fill="#1E293B""##) && key.contains(">3<") && key.contains(">api<"));
 		assert!(!key.contains("#FF3B30"));
 		// the current desktop: a frame, not a blue background
-		let here = slot(2, "api", true);
+		let here = slot(2, "api", true, None);
 		assert!(here.contains("#FF3B30") && !here.contains("#2563EB"));
 		// never renamed: the number alone, large
-		assert!(slot(0, " ", false).contains(r#"font-size="64""#));
+		assert!(slot(0, " ", false, None).contains(r#"font-size="64""#));
+	}
+
+	#[test]
+	fn a_desktop_key_takes_the_colour_of_its_agents_with_white_text() {
+		let key = slot(1, "web-app", true, Some("#C2410C"));
+		assert!(key.contains(r##"<rect width="144" height="144" fill="#C2410C"/>"##));
+		assert!(
+			key.contains(r##"fill="#FFFFFF" fill-opacity="0.75">2<"##)
+				&& key.contains(r##"fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">web-app<"##)
+		);
+		// framed as the current desktop, the frame's white line inside it
+		assert!(key.contains(HERE));
 	}
 
 	#[test]
 	fn a_long_name_is_cut_to_fit() {
-		assert!(slot(6, "とても長い日本語のデスクトップの名前です", false).contains('…'));
+		assert!(slot(6, "とても長い日本語のデスクトップの名前です", false, None).contains('…'));
 	}
 
 	#[test]
 	fn the_agents_key_shows_a_tile_per_session_in_a_row_per_tool() {
-		let o = Occupants { rows: vec![row("Claude", vec![ORANGE, DARK], 0), row("Codex", vec![DARK], 0)], attention: true };
+		let o =
+			Occupants { rows: vec![row("Claude", vec![ORANGE, DARK], 0), row("Codex", vec![DARK], 0)], attention: true, background: None };
 		let key = agents(Some(&o));
 		assert_eq!(key.matches("<rect x=").count(), 3);
 		assert!(key.contains(">Claude<") && key.contains(">Codex<") && key.contains(">!<"));
 		// a dark tile has an edge
 		assert!(key.contains(r##"stroke="#94A3B8""##));
 		// no Claude: its row is blank, and Codex keeps its place
-		let codex_only = Occupants { rows: vec![row("Claude", vec![], 0), row("Codex", vec![DARK], 0)], attention: false };
+		let codex_only =
+			Occupants { rows: vec![row("Claude", vec![], 0), row("Codex", vec![DARK], 0)], attention: false, background: None };
 		let key = agents(Some(&codex_only));
 		assert!(!key.contains(">Claude<") && key.contains(r#"y="83""#));
 		// nobody: an empty key
@@ -206,7 +229,11 @@ mod tests {
 
 	#[test]
 	fn more_sessions_than_tiles_show_as_a_count_inside_the_key() {
-		let o = Occupants { rows: vec![row("Claude", vec![ORANGE, DARK, DARK], 9), row("Codex", vec![], 0)], attention: true };
+		let o = Occupants {
+			rows: vec![row("Claude", vec![ORANGE, DARK, DARK], 9), row("Codex", vec![], 0)],
+			attention: true,
+			background: None,
+		};
 		assert!(agents(Some(&o)).contains(">+9<"));
 		assert!(tile_x(TILES_PER_ROW - 1) + TILE_W <= 144.0 - 6.0);
 	}

@@ -1,7 +1,8 @@
 //! The desktop keys:
 //! - Desktop (slot): a device's Desktop keys, in reading order (row, then
-//!   column), show a page of desktops, as many as there are keys. Press to
-//!   switch to that desktop. Keys beyond the last desktop go dark, so the
+//!   column), show a page of desktops, as many as there are keys, each in the
+//!   colour of the agents on it (`Occupants::background`). Press to switch to
+//!   that desktop. Keys beyond the last desktop go dark, so the
 //!   keys follow desktops being added or removed.
 //! - Desktop Agents: the k-th of them shows the sessions on the desktop of the
 //!   k-th Desktop key, a tile each (drawn from what the agent part hands
@@ -113,10 +114,14 @@ fn shown(snap: &Snapshot) -> Snapshot {
 	Snapshot { names, ..snap.clone() }
 }
 
-/// A desktop key: the desktop at `index`, or dark if there is no such desktop.
-fn slot_face(snap: &Snapshot, index: usize) -> String {
+/// A desktop key: the desktop at `index`, in the colour of the agents on it,
+/// or dark if there is no such desktop.
+fn slot_face(snap: &Snapshot, index: usize, occupants: &[Option<Occupants>]) -> String {
 	match snap.names.get(index) {
-		Some(name) => render::slot(index, name, index == snap.current),
+		Some(name) => {
+			let background = occupants.get(index).and_then(Option::as_ref).and_then(|o| o.background);
+			render::slot(index, name, index == snap.current, background)
+		}
 		None => crate::render::empty(),
 	}
 }
@@ -151,7 +156,7 @@ pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 		let page = page_on(id, keys.page_size(), snap);
 		pages.insert(id, page);
 		for (k, slot) in keys.slots.iter().enumerate() {
-			send(slot, slot_face(snap, page.desktop(k))).await;
+			send(slot, slot_face(snap, page.desktop(k), occupants)).await;
 		}
 		for (k, key) in keys.agents.iter().enumerate() {
 			send(key, agents_face(snap, page.desktop(k), occupants)).await;
@@ -183,7 +188,7 @@ pub async fn draw(snap: &Snapshot, occupants: &[Option<Occupants>]) {
 pub fn preview(snap: &Snapshot, occupants: &[Option<Occupants>], page: usize) -> Vec<String> {
 	let page = Page::new(5, snap.count(), page);
 	let current = snap.names.get(snap.current).map(|n| (snap.current, n.as_str()));
-	let mut keys: Vec<String> = (0..5).map(|k| slot_face(snap, page.desktop(k))).collect();
+	let mut keys: Vec<String> = (0..5).map(|k| slot_face(snap, page.desktop(k), occupants)).collect();
 	keys.extend((0..5).map(|k| agents_face(snap, page.desktop(k), occupants)));
 	keys.push(page_arrow(false, &page, occupants));
 	keys.push(render::info(current, snap.count()));

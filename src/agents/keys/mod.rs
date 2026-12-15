@@ -122,8 +122,8 @@ fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
 	list
 }
 
-/// How the agents on each desktop show on the Desktop Agents keys, by
-/// desktop index: `None` where no session is. From the same sessions as the
+/// How the agents on each desktop show on its Desktop and Desktop Agents
+/// keys, by desktop index: `None` where no session is. From the same sessions as the
 /// AI keys.
 pub fn occupants(snap: &Snapshot) -> Vec<Option<Occupants>> {
 	occupants_of(&agent_view(snap), snap.count())
@@ -136,6 +136,7 @@ fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occup
 			(!t.is_empty()).then(|| Occupants {
 				rows: vec![super::render::tool_row(Tool::Claude, &t.claude), super::render::tool_row(Tool::Codex, &t.codex)],
 				attention: t.attention(),
+				background: t.key_state().map(|(state, stale)| super::render::desktop_colour(state, stale)),
 			})
 		})
 		.collect()

@@ -21,6 +21,36 @@ impl Tally {
 	pub fn attention(&self) -> bool {
 		self.claude.iter().chain(&self.codex).any(|&(state, stale)| !stale && state.needs_user())
 	}
+
+	/// The state whose colour the desktop's key takes, if any (see `key_rank`).
+	pub fn key_state(&self) -> Option<(State, bool)> {
+		self.claude
+			.iter()
+			.chain(&self.codex)
+			.filter_map(|&s| key_rank(s).map(|rank| (rank, s)))
+			.min_by_key(|(rank, _)| *rank)
+			.map(|(_, s)| s)
+	}
+}
+
+/// Which session colours a Desktop key, lower first: one that waits on the
+/// user; then one at work, because the user looks at a desktop once all its
+/// agents are done; then an answer to read, then a stalled one. Within each,
+/// the order of `State::urgency`. Idle colours nothing: the key stays plain,
+/// so that green means an answer to read.
+fn key_rank((state, stale): (State, bool)) -> Option<(u8, u8)> {
+	let tier = if stale {
+		3
+	} else if state.needs_user() {
+		0
+	} else if state.at_work() {
+		1
+	} else if state == State::Done {
+		2
+	} else {
+		return None;
+	};
+	Some((tier, state.urgency()))
 }
 
 /// Lower = more pressing: the order of `State::urgency`, with a stalled
@@ -125,6 +155,35 @@ mod tests {
 		assert!(on_one(State::Permission, false) && on_one(State::Input, false) && on_one(State::Error, false));
 		assert!(!on_one(State::Done, false) && !on_one(State::Working, false) && !on_one(State::Idle, false));
 		assert!(!on_one(State::Working, true));
+	}
+
+	#[test]
+	fn the_desktop_key_takes_the_colour_of_one_waiting_then_one_at_work() {
+		let on_one = |states: &[(State, bool)]| {
+			let sessions: Vec<_> = states.iter().map(|&(state, stale)| session(Tool::Claude, state, stale, 0)).collect();
+			tally(&sessions, 1)[0].key_state()
+		};
+		let order = [
+			(State::Permission, false),
+			(State::Input, false),
+			(State::Error, false),
+			(State::Reviewing, false),
+			(State::Working, false),
+			(State::Background, false),
+			(State::Done, false),
+			(State::Working, true),
+		];
+		for (i, first) in order.iter().enumerate() {
+			for later in &order[i..] {
+				assert_eq!(on_one(&[*later, *first]), Some(*first), "{first:?} over {later:?}");
+			}
+		}
+		// one still at work and one done: the desktop is not done yet
+		assert_eq!(on_one(&[(State::Done, false), (State::Working, false)]), Some((State::Working, false)));
+		// idle colours nothing, alone or with others
+		assert_eq!(on_one(&[(State::Idle, false)]), None);
+		assert_eq!(on_one(&[(State::Idle, false), (State::Done, false)]), Some((State::Done, false)));
+		assert_eq!(on_one(&[]), None);
 	}
 
 	#[test]

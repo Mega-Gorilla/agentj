@@ -91,8 +91,15 @@ mod tests {
 		let pages: Vec<_> = (0..2).map(|page| crate::desktops::keys::preview(&snap, &occupants, page)).collect();
 		assert!(pages.iter().all(|keys| keys.len() == 15));
 		let has = |page: usize, key: usize, text: &str| pages[page][key].contains(text);
-		// the top row: names only; desktop 3 is framed
+		// the top row: names, no tiles; desktop 3 is framed
 		assert!(has(0, 1, ">web-app<") && !has(0, 1, "<rect x=") && has(0, 2, "#FF3B30"));
+		// each in the colour of the session that colours it: an answer alone
+		// is green; an approval beats work; stalled, error, work; idle alone
+		// and nobody stay plain
+		let key = |colour: &str| format!(r##"<rect width="144" height="144" fill="{colour}"/>"##);
+		assert!(has(0, 0, &key("#15803D")) && has(0, 1, &key("#C2410C")));
+		assert!(has(1, 0, &key("#27272A")) && has(1, 2, &key("#991B1B")) && has(1, 3, &key("#000000")));
+		assert!(has(1, 1, &key("#1E293B")) && has(1, 4, &key("#1E293B")));
 		// under web-app, its approval with a mark
 		assert!(has(0, 6, ">!<"));
 		// on page 2: stalled on 6; Idle alone on 7, not green like an answer

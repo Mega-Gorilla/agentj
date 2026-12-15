@@ -67,6 +67,12 @@ fn tool_on(tool: Tool, state: State, stale: bool) -> (&'static str, &'static str
 	if !stale && !state.at_work() { (name, "#FFFFFF") } else { (name, colour) }
 }
 
+/// The colour of a Desktop key whose agents' state is this
+/// (`occupancy::Tally::key_state`): that state's colour on the AI keys.
+pub fn desktop_colour(state: State, stale: bool) -> &'static str {
+	look(state, stale).0
+}
+
 /// One session as a tile on a Desktop Agents key, in its state's colour on
 /// the AI keys. A dark state gets an edge in its label's colour, so it shows
 /// on the dark key. Idle is dark with a green edge: a green tile is an
