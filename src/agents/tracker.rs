@@ -6,14 +6,15 @@ use std::collections::HashMap;
 
 use super::event::{Event, Hook, next_state};
 use super::model::{Detail, State, Tool, View};
-use super::session::{Evidence, Session};
-use super::windows::{CLAUDE_APP_TITLE, typed_from};
+use super::session::{Evidence, REVIEW_OVERDUE_MS, Session};
+use super::windows::{CLAUDE_APP_TITLE, is_titled, typed_from};
 use crate::win::window::WindowInfo;
 
 /// The refresh key removes a Codex session with no known desktop once it has
 /// been quiet for this long.
 const SWEEP_IDLE_MS: u64 = 30 * 60 * 1000;
-/// How often a session's name is read again from disk.
+/// How often a session's name, and who reviews an approval request while that
+/// is not known, is read again from disk.
 const NAME_REFRESH_MS: u64 = 10_000;
 /// Codex names its automatic approval-review subagents like this.
 const CODEX_REVIEWER: &str = "Guardian review";
@@ -29,6 +30,26 @@ fn hook_waits_for_busy_session(tool: Tool) -> bool {
 /// The key of a session in `Tracker::sessions` and `View::id`.
 pub fn key(tool: Tool, session_id: &str) -> String {
 	format!("{tool:?}:{session_id}")
+}
+
+/// What is due to be read from disk (`Tracker::names_due`). A transcript is
+/// (session key, path, how far it has been read).
+pub struct NamesDue {
+	pub claude: Vec<(String, String, u64)>,
+	/// Whether the Codex thread names and settings are.
+	pub codex: bool,
+}
+
+/// A turn of a Codex thread whose reviewer is to be read from the thread's
+/// transcript (`Tracker::reviewers_due`).
+#[derive(Debug, PartialEq)]
+pub struct TurnDue {
+	/// The session's key.
+	pub key: String,
+	/// The transcript.
+	pub path: String,
+	/// The turn's id.
+	pub turn: String,
 }
 
 #[derive(Default)]
@@ -87,6 +108,12 @@ impl Tracker {
 			session.cwd = Some(cwd);
 		}
 		if let Some(path) = event.transcript_path.take() {
+			if session.transcript.as_ref() != Some(&path) {
+				// another file: how far the old one was read, and what was
+				// not found there, says nothing
+				session.title_offset = 0;
+				session.asks.iter_mut().for_each(|a| a.next_read = 0);
+			}
 			session.transcript = Some(path);
 		}
 		if let Some(title) = event.session_title.take().filter(|t| !t.trim().is_empty()) {
@@ -138,7 +165,7 @@ impl Tracker {
 					folder: s.folder(),
 					placed_by,
 					background: if state == State::Background { s.background.clone() } else { Vec::new() },
-					asks: s.asks.len(),
+					asks: s.waiting(now, codex_auto_review),
 					last: s.last,
 				};
 				View {
@@ -186,7 +213,7 @@ impl Tracker {
 	}
 
 	/// Put `tool`'s sessions on the desktop of the app window that shows them
-	/// by name (`WindowInfo::title`): a Claude window titled with the session
+	/// by name (`windows::is_titled`): a Claude window titled with the session
 	/// name, a ChatGPT window showing the Codex thread. Not when windows with
 	/// that name sit on different desktops: then it is not known which is
 	/// whose, and what is recorded stays. Returns whether any moved.
@@ -194,7 +221,7 @@ impl Tracker {
 		let mut any = false;
 		for s in self.sessions.values_mut().filter(|s| s.tool == tool && s.ended.is_none()) {
 			let Some(name) = s.name.as_deref() else { continue };
-			let mut named = windows.iter().filter(|w| w.title == name && w.desktop.is_some());
+			let mut named = windows.iter().filter(|w| is_titled(w, name) && w.desktop.is_some());
 			let Some(first) = named.next() else { continue };
 			if named.all(|w| w.desktop == first.desktop) && s.place(first, Evidence::App) {
 				log::info!("{tool:?} {}: placed by its app window", s.label());
@@ -212,7 +239,7 @@ impl Tracker {
 		// name. With exactly one of those and exactly one session that has no
 		// window of its own, they go together.
 		let untitled: Vec<&WindowInfo> = windows.iter().filter(|w| w.title == CLAUDE_APP_TITLE && w.desktop.is_some()).collect();
-		let has_window = |s: &Session| s.name.as_deref().is_some_and(|n| windows.iter().any(|w| w.title == n));
+		let has_window = |s: &Session| s.name.as_deref().is_some_and(|n| windows.iter().any(|w| is_titled(w, n)));
 		let mut unplaced = self.sessions.values_mut().filter(|s| s.tool == Tool::Claude && s.visible() && !has_window(s));
 		if let ([window], Some(s), None) = (untitled.as_slice(), unplaced.next(), unplaced.next())
 			&& s.place(window, Evidence::App)
@@ -254,7 +281,7 @@ impl Tracker {
 			}
 			match s.tool {
 				Tool::Claude => {
-					let own = s.name.as_deref().is_some_and(|n| claude.iter().any(|w| w.title == n));
+					let own = s.name.as_deref().is_some_and(|n| claude.iter().any(|w| is_titled(w, n)));
 					let untitled = s.desktop.is_some() && claude.iter().any(|w| w.title == CLAUDE_APP_TITLE && w.desktop == s.desktop);
 					!own && !untitled
 				}
@@ -284,32 +311,56 @@ impl Tracker {
 
 	// ---- names, read from disk by `names`
 
-	/// Sessions whose name is due to be read again: the Claude ones as (key,
-	/// transcript, how far it has been read), and whether any Codex one is.
-	pub fn names_due(&self, now: u64) -> (Vec<(String, String, u64)>, bool) {
-		let due = |s: &Session| s.ended.is_none() && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
-		let claude = self
-			.sessions
-			.iter()
-			.filter(|(_, s)| s.tool == Tool::Claude && due(s))
-			.filter_map(|(k, s)| Some((k.clone(), s.transcript.clone()?, s.title_offset)))
-			.collect();
-		let codex = self.sessions.values().any(|s| s.tool == Tool::Codex && due(s));
-		(claude, codex)
-	}
-
-	/// Read every name again at the next chance (the refresh key).
-	pub fn names_due_now(&mut self) {
-		for s in self.sessions.values_mut() {
-			s.name_checked = 0;
+	/// Sessions whose name is due to be read again.
+	pub fn names_due(&self, now: u64) -> NamesDue {
+		let due = |tool: Tool| {
+			let due = move |s: &Session| s.tool == tool && s.ended.is_none() && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
+			self.sessions.iter().filter(move |(_, s)| due(s))
+		};
+		NamesDue {
+			claude: due(Tool::Claude).filter_map(|(k, s)| Some((k.clone(), s.transcript.clone()?, s.title_offset))).collect(),
+			codex: due(Tool::Codex).next().is_some(),
 		}
 	}
 
-	/// What was read from a Claude session's transcript: its newest title, if
-	/// one was found, and how far the transcript has been read. Returns
-	/// whether its name changed.
-	pub fn claude_title_read(&mut self, key: &str, title: Option<String>, offset: u64, now: u64) -> bool {
-		let Some(s) = self.sessions.get_mut(key) else { return false };
+	/// The turns with an open approval request not known to go to the automatic
+	/// reviewer or to the user, each once, where a transcript may say. They are
+	/// taken to be read now: due again only after a while.
+	pub fn reviewers_due(&mut self, now: u64) -> Vec<TurnDue> {
+		let mut due = Vec::new();
+		for (key, s) in self.sessions.iter_mut().filter(|(_, s)| s.tool == Tool::Codex && s.ended.is_none()) {
+			let Some(path) = &s.transcript else { continue };
+			for ask in s.asks.iter_mut().filter(|a| a.reviewer.is_none() && a.next_read <= now) {
+				let Some(turn) = &ask.turn else { continue };
+				ask.next_read = now + NAME_REFRESH_MS;
+				let turn = TurnDue { key: key.clone(), path: path.clone(), turn: turn.clone() };
+				if !due.contains(&turn) {
+					due.push(turn);
+				}
+			}
+		}
+		due
+	}
+
+	/// Read all of that again at the next chance (the refresh key).
+	pub fn names_due_now(&mut self) {
+		for s in self.sessions.values_mut() {
+			s.name_checked = 0;
+			s.asks.iter_mut().for_each(|a| a.next_read = 0);
+		}
+	}
+
+	/// The session whose transcript was read, unless a hook has named another
+	/// one since: then what was read, and how far, says nothing about that.
+	fn read_from(&mut self, key: &str, path: &str) -> Option<&mut Session> {
+		self.sessions.get_mut(key).filter(|s| s.transcript.as_deref() == Some(path))
+	}
+
+	/// What was read from a Claude session's transcript (`path`): its newest
+	/// title, if one was found, and how far the transcript has been read.
+	/// Returns whether its name changed.
+	pub fn claude_title_read(&mut self, key: &str, path: &str, title: Option<String>, offset: u64, now: u64) -> bool {
+		let Some(s) = self.read_from(key, path) else { return false };
 		s.name_checked = now;
 		s.title_offset = offset;
 		if title.is_some() && title != s.name {
@@ -317,6 +368,29 @@ impl Tracker {
 			return true;
 		}
 		false
+	}
+
+	/// What a Codex thread's transcript says of a turn: whether its approval
+	/// requests go to the automatic reviewer or to the user, or neither
+	/// (`None`), if it could be read. It only ever adds what was not known, so
+	/// it does not matter which of several reads comes first, or fails.
+	/// Returns whether anything changed.
+	pub fn codex_reviewer_read(&mut self, turn: &TurnDue, read: std::io::Result<Option<bool>>, now: u64) -> bool {
+		let Some(s) = self.read_from(&turn.key, &turn.path) else { return false };
+		let Ok(reviewer) = read else { return false };
+		let mut any = false;
+		for ask in s.asks.iter_mut().filter(|a| a.reviewer.is_none() && a.turn.as_ref() == Some(&turn.turn)) {
+			ask.reviewer = reviewer;
+			any |= reviewer.is_some();
+			// the turn began before its request: it will not turn up any more
+			if reviewer.is_none() && now.saturating_sub(ask.at) >= REVIEW_OVERDUE_MS {
+				ask.next_read = u64::MAX;
+			}
+		}
+		if any {
+			log::info!("Codex {}: this turn's approval requests go to the automatic reviewer: {reviewer:?}", s.label());
+		}
+		any
 	}
 
 	/// The Codex thread names, by thread id. The automatic reviewer's threads
@@ -355,7 +429,7 @@ fn place_by_prompt(session: &mut Session, event: &Event, recent: &[WindowInfo], 
 	let typed_in = recent.iter().find_map(|w| {
 		let evidence = typed_from(tool, &w.process)?;
 		let desktop = w.desktop.as_deref()?;
-		(!others.contains(&w.title)).then_some((desktop, evidence, w))
+		(!others.iter().any(|name| is_titled(w, name))).then_some((desktop, evidence, w))
 	});
 	let label = session.label();
 	match (typed_in, recent.first()) {
