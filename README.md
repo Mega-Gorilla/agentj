@@ -142,8 +142,8 @@ while it is open, unless it is working or waiting. It comes back with its next e
 yet is no longer shown until then.
 
 A Claude window titled just "Claude" does not say which session it shows. While one is open, Refresh keeps the Claude
-sessions it may belong to: those with a "?" in the desktop number, and those on that window's desktop. So one that was
-closed may stay; hold its key and press **Hide**.
+sessions it may belong to: those with a "?" in the desktop number, those on that window's desktop, and any that AgentJ last saw in it,
+wherever it is now. So one that was closed may stay; hold its key and press **Hide**.
 
 ### 4. Check it works
 

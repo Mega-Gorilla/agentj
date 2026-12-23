@@ -1077,6 +1077,68 @@ fn with_no_place_above_the_desktop_stays_unknown() {
 }
 
 #[test]
+fn a_child_goes_where_the_window_of_its_hidden_parent_goes() {
+	let mut t = tracker(vec![named(Tool::Claude, "p", "parent", Some("D1")), child("c", "p", None)]);
+	place(&mut t, &[at(1, window("parent", "D1"))]);
+	assert!(t.hide("Claude:p", 5).is_some());
+	// moved, then opened again elsewhere
+	for (hwnd, desktop) in [(1, "D2"), (2, "D3")] {
+		let windows = [at(4, window("child", "D1")), at(hwnd, window("parent", desktop))];
+		assert!(place(&mut t, &windows));
+		let view = shown(&t, "c");
+		assert_eq!((view.desktop.as_deref(), view.by_parent.as_deref(), view.window), (Some(desktop), Some("parent"), Some(hwnd)));
+		assert_eq!(pick_window(&view, desktop, Some(&windows[1]), &windows), Some(hwnd));
+	}
+	assert!(views(&t, 10, false).iter().all(|v| v.id != "Claude:p")); // still hidden
+	// not where the window may be another's, or that of no session
+	assert!(!place(&mut t, &[at(3, window(CLAUDE_APP_TITLE, "D4"))]));
+	t.sessions.insert("Claude:b".to_owned(), named(Tool::Claude, "b", "parent", Some("D5")));
+	place(&mut t, &[at(3, window("parent", "D5"))]);
+	assert_eq!(shown(&t, "c").desktop.as_deref(), Some("D3"));
+	// nor any that has ended and has none left above which it stands
+	t.sessions.remove("Claude:b");
+	assert!(t.hide("Claude:c", 20).is_some());
+	assert!(!place(&mut t, &[at(3, window("parent", "D5"))]));
+}
+
+#[test]
+fn an_ended_session_between_a_child_and_a_place_is_read_too() {
+	// saved by a version that knew no parents, "p" having ended since
+	let transcript = |id: &str| Some(format!("{id}.jsonl"));
+	let mut t = tracker(vec![
+		named(Tool::Claude, "g", "top", Some("D1")),
+		Session { transcript: transcript("p"), ended: Some(5), ..named(Tool::Claude, "p", "middle", None) },
+		Session { transcript: transcript("c"), ..named(Tool::Claude, "c", "child", None) },
+		Session { transcript: transcript("x"), ended: Some(5), ..named(Tool::Claude, "x", "other", None) },
+	]);
+	// the periodic check: what is due is read
+	let mut now = 20_000;
+	let mut check = |t: &mut Tracker| {
+		now += NAME_REFRESH_MS;
+		let mut read: Vec<String> = t.names_due(now).claude.into_iter().map(|d| d.id).collect();
+		read.sort();
+		for id in &read {
+			let parent = [("p", "g"), ("c", "p"), ("x", "g")].iter().find(|(child, _)| child == id).map(|(_, p)| (*p).to_owned());
+			t.claude_read(
+				&key(Tool::Claude, id),
+				&format!("{id}.jsonl"),
+				ClaudeRead { title: None, parent, read_to: 10, whole: true },
+				now,
+			);
+		}
+		read
+	};
+	assert_eq!(check(&mut t), vec!["c"]);
+	assert_eq!(shown(&t, "c").desktop, None);
+	assert_eq!(check(&mut t), vec!["c", "p"]); // "x" has nothing below it
+	assert_eq!((shown(&t, "c").desktop.as_deref(), shown(&t, "c").by_parent.as_deref()), (Some("D1"), Some("top")));
+	assert!(t.sessions["Claude:p"].ended.is_some());
+	// and when they name each other, that ends
+	t.sessions.get_mut("Claude:g").unwrap().parent = Some("c".to_owned());
+	assert_eq!(check(&mut t), vec!["c", "p"]);
+}
+
+#[test]
 fn a_child_is_only_ever_a_guess_until_something_shows_its_own_window() {
 	// a "Claude" window of a session not heard of, on another desktop
 	let windows = [at(1, window("parent", "D1")), at(2, window(CLAUDE_APP_TITLE, "D2"))];

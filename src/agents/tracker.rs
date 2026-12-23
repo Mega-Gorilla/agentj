@@ -2,7 +2,7 @@
 //! names read from disk. No I/O: what it needs from Windows or the disk is
 //! handed in, so every rule is unit tested (`tracker/tests.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::event::{Event, Hook, in_turn, next_state};
 use super::model::{Detail, State, Tool, View};
@@ -261,6 +261,24 @@ impl Tracker {
 		None
 	}
 
+	/// The keys of the sessions above one that has not ended (`Session::parent`),
+	/// all the way up. The place of any of them may be borrowed
+	/// (`placed_ancestor`), so they are kept up to date also when they have
+	/// ended themselves: one hidden by hand still has its window.
+	fn above_live(&self) -> HashSet<String> {
+		let mut above = HashSet::new();
+		for mut s in self.sessions.values().filter(|s| s.ended.is_none()) {
+			while let Some(up) = s.parent.as_deref().map(|p| key(s.tool, p)) {
+				let Some(parent) = self.sessions.get(&up) else { break };
+				if !above.insert(up) {
+					break; // been there: they may name each other
+				}
+				s = parent;
+			}
+		}
+		above
+	}
+
 	/// Put `tool`'s sessions on the desktop of the app window that shows them
 	/// by name (`windows::is_titled`): a Claude window titled with the session
 	/// name, a ChatGPT window showing the Codex thread. Returns whether there
@@ -272,7 +290,9 @@ impl Tracker {
 	///   (GUIDs of those there are now), when another has the same name: one
 	///   that another session started may well have no window at all. Also
 	///   when that other one has ended, for as long as it is kept: one hidden
-	///   by hand still has its window.
+	///   by hand still has its window;
+	/// - for one that has ended, but is above one that has not (`above_live`),
+	///   when another has the same name.
 	///
 	/// A Claude window titled just "Claude" says nothing of whose it is, not
 	/// even to a session of that name: a session whose place is not known is
@@ -280,13 +300,16 @@ impl Tracker {
 	pub fn place_by_names(&mut self, tool: Tool, windows: &[WindowInfo], desktops: &[String]) -> bool {
 		let names: Vec<String> = self.sessions.values().filter(|s| s.tool == tool).filter_map(Session::title).collect();
 		let shared = |s: &Session| s.title().is_some_and(|name| names.iter().filter(|n| **n == name).count() > 1);
+		let above = self.above_live();
 		let mut any = false;
-		for s in self.sessions.values_mut().filter(|s| s.tool == tool && s.ended.is_none()) {
+		for (_, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
 			let Some(name) = s.name.as_deref() else { continue };
 			let untitled = |w: &WindowInfo| tool == Tool::Claude && w.title == CLAUDE_APP_TITLE;
 			let mut named = windows.iter().filter(|w| is_titled(w, name) && !untitled(w) && w.desktop.is_some());
 			let Some(first) = named.next() else { continue };
-			if !named.all(|w| w.desktop == first.desktop) || (tool == Tool::Claude && !s.on_one_of(desktops) && shared(s)) {
+			if !named.all(|w| w.desktop == first.desktop)
+				|| (tool == Tool::Claude && !(s.ended.is_none() && s.on_one_of(desktops)) && shared(s))
+			{
 				continue;
 			}
 			let before = s.window;
@@ -363,11 +386,13 @@ impl Tracker {
 
 	// ---- names, read from disk by `names`
 
-	/// Sessions whose name is due to be read again.
+	/// Sessions whose name, and the one that started them, is due to be read
+	/// again.
 	pub fn names_due(&self, now: u64) -> NamesDue {
+		let above = &self.above_live();
 		let due = |tool: Tool| {
-			let due = move |s: &Session| s.tool == tool && s.ended.is_none() && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
-			self.sessions.iter().filter(move |(_, s)| due(s))
+			let wanted = move |k: &String, s: &Session| s.tool == tool && (s.ended.is_none() || above.contains(k));
+			self.sessions.iter().filter(move |(k, s)| wanted(k, s) && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS)
 		};
 		NamesDue {
 			claude: due(Tool::Claude)
