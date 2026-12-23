@@ -44,6 +44,7 @@ fn sample(id: usize, (tool, label, state, desktop, age): (Tool, &str, State, usi
 		stale: false,
 		since,
 		desktop: Some(desktop),
+		by_parent: None,
 		window: None,
 		detail,
 	})

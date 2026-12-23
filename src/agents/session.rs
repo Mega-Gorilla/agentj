@@ -90,6 +90,10 @@ pub struct Session {
 	pub name: Option<String>,
 	pub cwd: Option<String>,
 	pub transcript: Option<String>,
+	/// Claude: the id of the session that started this one, as its transcript
+	/// says, if one did.
+	#[serde(default)]
+	pub parent: Option<String>,
 	/// What the events say apart from approvals (never Permission / Reviewing;
 	/// those come from `asks`, see `shown`).
 	pub state: State,
@@ -153,6 +157,7 @@ impl Session {
 			name: None,
 			cwd: None,
 			transcript: None,
+			parent: None,
 			state: State::Idle,
 			since: ts,
 			last: 0,

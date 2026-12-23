@@ -19,7 +19,8 @@
 //! from either the Claude window whose title is the session name, or the
 //! window that was in front when the user sent a prompt (`front`). A Codex
 //! thread with neither borrows the desktop of the Claude session with the
-//! same name. An ended session is kept for a while, unseen, so that a resumed
+//! same name, and a Claude session that another one started, that of the one
+//! that did, shown as a guess. An ended session is kept for a while, unseen, so that a resumed
 //! one still has its name and desktop.
 //!
 //! This file holds the shared state and what the rest of the plugin calls.
@@ -47,7 +48,7 @@ pub mod windows;
 
 use self::event::{Event, Hook};
 pub use self::listener::serve;
-pub use self::model::{Detail, State, Tool, View};
+pub use self::model::{Detail, Placed, State, Tool, View};
 use self::session::Session;
 use self::tracker::Tracker;
 use crate::clock::now_ms;
@@ -223,24 +224,24 @@ pub async fn maintain() {
 	};
 
 	let found = tokio::task::spawn_blocking(move || {
-		let titles: Vec<_> =
-			due.claude.into_iter().map(|(key, path, offset)| (key, names::claude_title(std::path::Path::new(&path), offset))).collect();
+		let transcripts: Vec<_> =
+			due.claude.into_iter().map(|d| (d.key, names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset))).collect();
 		let reviewers: Vec<_> = due
 			.codex_threads
 			.into_iter()
-			.map(|(key, path, offset)| (key, names::codex_thread_auto_review(std::path::Path::new(&path), offset)))
+			.map(|d| (d.key, names::codex_thread_auto_review(std::path::Path::new(&d.path), d.offset)))
 			.collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
-		(titles, reviewers, codex, windows::app_windows(Tool::Claude))
+		(transcripts, reviewers, codex, windows::app_windows(Tool::Claude))
 	})
 	.await;
-	let Ok((titles, reviewers, codex, windows)) = found else { return };
+	let Ok((transcripts, reviewers, codex, windows)) = found else { return };
 
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
-		for (key, (title, offset)) in titles {
-			any |= tracker.claude_title_read(&key, title, offset, now);
+		for (key, read) in transcripts {
+			any |= tracker.claude_read(&key, read, now);
 		}
 		for (key, (auto_review, offset)) in reviewers {
 			any |= tracker.codex_reviewer_read(&key, auto_review, offset);

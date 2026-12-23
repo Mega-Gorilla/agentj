@@ -1,6 +1,7 @@
 //! What the agents' own files say: session names (Claude Code's transcript
-//! title, Codex's thread names) and whether Codex sends approval requests to
-//! its automatic reviewer (the config file, and each thread's transcript).
+//! title, Codex's thread names), which session started a Claude Code one, and
+//! whether Codex sends approval requests to its automatic reviewer (the config
+//! file, and each thread's transcript).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -8,17 +9,28 @@ use std::path::Path;
 
 use crate::paths;
 
-/// Newest `customTitle` in a Claude Code transcript from byte `offset` on, and
-/// the offset to carry on from next time (after the last complete line). The
+/// What a part of a Claude Code transcript says.
+#[derive(Debug, PartialEq)]
+pub struct ClaudeRead {
+	/// The newest `customTitle`.
+	pub title: Option<String>,
+	/// The id of the session that started this one.
+	pub parent: Option<String>,
+	/// Where to carry on next time: after the last complete line.
+	pub read_to: u64,
+}
+
+/// Read the transcript of Claude Code session `id` from byte `offset` on. The
 /// title can be anywhere in the file, so the first call reads all of it and
 /// later calls only what was added.
-pub fn claude_title(path: &Path, mut offset: u64) -> (Option<String>, u64) {
-	let Ok(file) = std::fs::File::open(path) else { return (None, offset) };
+pub fn claude_transcript(path: &Path, id: &str, mut offset: u64) -> ClaudeRead {
+	let Ok(file) = std::fs::File::open(path) else { return ClaudeRead { title: None, parent: None, read_to: offset } };
 	if file.metadata().map(|m| m.len()).unwrap_or(0) < offset {
 		offset = 0; // replaced by a shorter file
 	}
-	let mut title = None;
-	let end = each_line(&file, offset, |line| {
+	let (mut title, mut parent) = (None, None);
+	let read_to = each_line(&file, offset, |line| {
+		parent = started_by(line, id).or(parent.take());
 		if line.windows(14).any(|w| w == b"\"custom-title\"")
 			&& let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
 			&& value.get("type").and_then(|t| t.as_str()) == Some("custom-title")
@@ -27,7 +39,32 @@ pub fn claude_title(path: &Path, mut offset: u64) -> (Option<String>, u64) {
 			title = Some(t.to_owned());
 		}
 	});
-	(title, end)
+	ClaudeRead { title, parent, read_to }
+}
+
+/// The session that started session `id`, if a line of its transcript says so:
+/// Claude Code writes, first of all and again when it compacts, which sessions
+/// one comes from. Of those only the one that launched this very session
+/// counts: a fork's record also has who launched the session it was forked
+/// from. This is Claude Code's own
+/// format, which may change: then the parent is just not known.
+fn started_by(line: &[u8], id: &str) -> Option<String> {
+	// the type comes first; most lines are long and of other types
+	let start = &line[..line.len().min(256)];
+	if !start.windows(14).any(|w| w == b"\"derived-from\"") {
+		return None;
+	}
+	let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+	if value.get("type")?.as_str()? != "derived-from" {
+		return None;
+	}
+	let text = |entry: &serde_json::Value, key: &str| entry.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+	value
+		.get("sessions")?
+		.as_array()?
+		.iter()
+		.filter(|e| text(e, "via").as_deref() == Some("launch") && text(e, "started").as_deref() == Some(id))
+		.find_map(|e| text(e, "id").filter(|parent| parent != id))
 }
 
 /// Hand each complete line from byte `offset` on to `read`. Returns the offset
@@ -162,6 +199,10 @@ mod tests {
 		}
 		std::fs::write(&path, &text).unwrap();
 
+		let claude_title = |path: &Path, offset| {
+			let read = claude_transcript(path, "s", offset);
+			(read.title, read.read_to)
+		};
 		let (title, offset) = claude_title(&path, 0);
 		assert_eq!(title.as_deref(), Some("First"));
 		assert_eq!(offset, text.len() as u64);
@@ -179,6 +220,41 @@ mod tests {
 		assert_eq!(claude_title(&path, next).0.as_deref(), Some("Third"));
 		std::fs::remove_dir_all(&dir).unwrap();
 		assert_eq!(claude_title(&path, 7), (None, 7));
+	}
+
+	#[test]
+	fn a_transcript_says_which_session_started_it() {
+		let from = |entries: &str| format!("{{\"type\":\"derived-from\",\"v\":1,\"sessionId\":\"s\",\"sessions\":[{entries}]}}");
+		let entry = |id: &str, via: &str| format!("{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"{via}\"}}");
+		let launch = |id: &str, started: &str| {
+			format!("{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"launch\",\"started\":\"{started}\"}}")
+		};
+		let parent = |line: &str| started_by(line.as_bytes(), "s");
+		assert_eq!(parent(&from(&launch("p", "s"))).as_deref(), Some("p"));
+		// said again after compacting
+		assert_eq!(parent(&from(&[launch("p", "s"), entry("s", "compact")].join(","))).as_deref(), Some("p"));
+		// a fork also has who started the session it comes from
+		assert_eq!(parent(&from(&[launch("q", "other"), entry("other", "fork"), launch("p", "s")].join(","))).as_deref(), Some("p"));
+		assert_eq!(parent(&from(&[launch("q", "other"), entry("other", "fork")].join(","))), None);
+		// resumed or compacted only: nobody started it
+		assert_eq!(parent(&from(&entry("s", "resume"))), None);
+		assert_eq!(parent(&from(&launch("s", "s"))), None);
+		assert_eq!(parent("{\"type\":\"user\",\"text\":\"\\\"derived-from\\\"\"}"), None);
+
+		// read along with the title, and only from what was added
+		let dir = crate::paths::test_folder("parent");
+		let path = dir.join("transcript.jsonl");
+		let text = format!("{}\n{{\"type\":\"custom-title\",\"customTitle\":\"Child\"}}\n", from(&launch("p", "s")));
+		std::fs::write(&path, &text).unwrap();
+		let end = text.len() as u64;
+		let read = |title: Option<&str>, parent: Option<&str>| ClaudeRead {
+			title: title.map(str::to_owned),
+			parent: parent.map(str::to_owned),
+			read_to: end,
+		};
+		assert_eq!(claude_transcript(&path, "s", 0), read(Some("Child"), Some("p")));
+		assert_eq!(claude_transcript(&path, "s", end), read(None, None));
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]

@@ -83,7 +83,7 @@ In OpenDeck, the actions are under the **AgentJ** category:
 
 | Action | What it does |
 |---|---|
-| AI Session | One session per key. Press: go to its desktop and bring its window to the front. Hold: its details (see below). Select the key and choose which tool it is for (Claude Code / Codex) in its settings. |
+| AI Session | One session per key. Press: go to its desktop and bring its window to the front. A "?" in the desktop number means the desktop is a guess or not known (see below). Hold: its details (see below). Select the key and choose which tool it is for (Claude Code / Codex) in its settings. |
 | AI Summary | How many sessions need you / have answered / are working. Press: go to the next session waiting for you, with its window in front. Hold: choose which tools it jumps to. |
 | AI Refresh | Re-read everything now: put each Codex session on the desktop of the ChatGPT window showing it, and clear away sessions that look closed. See the note below. |
 | AI Page Previous / Next | Page through the sessions when there are more than keys. |
@@ -106,6 +106,12 @@ AI profile                                  Desktop profile
 Each column of the AI rows is one virtual desktop: a desktop's Claude Code session sits above its Codex session.
 In the Desktop profile too, each column is one desktop: its key, and its sessions under it. Its ◀ ▶ (pages of
 desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them.
+
+**A "?" in the desktop number.** A Claude Code session that another session started is on no known desktop until its own
+window is opened. Until then it sits with the session that started it, with a "?" after the number (`3?`), and a press
+goes to that session's window. If that one's desktop is not known either, it goes in the last column with just "?";
+there is nowhere to go, so a press opens its details. Both count on AI Summary, and both turn into ordinary keys once
+their desktop is known.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last
@@ -157,7 +163,8 @@ for the Claude desktop app, from the window titled with the session's name.
 | Problem | What to do |
 |---|---|
 | Codex sessions do not change | Approve the hooks: Codex app **Settings > Hooks**, or `/hooks` in the Codex CLI. |
-| A session does not appear, or is on the wrong desktop | Press **AI Refresh**, or send a prompt from that session's window. |
+| A desktop number stays "?" or "3?", or is wrong | Open that session's window, or send a prompt from it. For Codex, press **AI Refresh**. |
+| A session does not appear | Send a prompt in it. |
 | A session that was closed stays on a key | Press **AI Refresh**, or hold its key and press **Hide**. |
 | A terminal session disappeared after AI Refresh | Expected: see [the note on AI Refresh](#3-place-the-keys). It comes back with its next event. |
 | The keys work but show nothing | Restart OpenDeck. |

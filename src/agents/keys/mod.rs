@@ -1,6 +1,7 @@
 //! The AI keys:
 //! - AI Session (slot): one running session per key, coloured by state.
-//!   Press to go to that session's desktop. A key whose settings say
+//!   Press to go to that session's desktop, or when that is not known ("?"),
+//!   for its detail screen. A key whose settings say
 //!   `"tool": "claude"` or `"codex"` shows only that tool's sessions; keys
 //!   without one list sessions of tools that have no row. Keys for a tool
 //!   make columns, one desktop per column, Claude above Codex. Hold it for
@@ -31,7 +32,7 @@ use self::face::{Faces, Overlay, Scene};
 use self::list::{Drawn, Lists};
 use self::screen::{Presses, Screen};
 use super::layout::DevicePage;
-use super::{Tool, View, prefs};
+use super::{Placed, Tool, View, prefs};
 use crate::clock::now_ms;
 use crate::deck::{ordered, send};
 use crate::desktops::{self, ListFaces, Name, Occupants, Snapshot, Target};
@@ -63,8 +64,8 @@ const TOUR_KEEP: Duration = Duration::from_secs(10);
 
 /// Where the summary key has been taking the user.
 struct Tour {
-	/// Desktops to visit, as they were at the last press.
-	stops: Vec<usize>,
+	/// Desktops to visit, as they were at the last press (`layout::tour_stops`).
+	stops: Vec<Option<usize>>,
 	/// Index in `stops` of the one last gone to.
 	at: usize,
 	pressed: Instant,
@@ -86,7 +87,7 @@ struct Keys {
 	tour: Option<Tour>,
 	/// When the refresh key was last pressed and how many sessions it removed.
 	swept: Option<(Instant, usize)>,
-	/// Sessions last left out of `agent_view` for want of a desktop.
+	/// The sessions of the last `agent_view` whose desktop is not known.
 	unplaced: Vec<String>,
 }
 
@@ -101,46 +102,48 @@ fn lane_of(settings: &serde_json::Value) -> Option<Tool> {
 	settings.get("tool").and_then(serde_json::Value::as_str).and_then(Tool::named)
 }
 
-/// The AI sessions to show, each with its desktop index, in display order:
-/// by desktop, then Claude before Codex, then name.
-///
-/// A session whose desktop is not known (or no longer exists) is left out:
-/// its key could not take the user anywhere. It shows up once a prompt or a
-/// window tells where it is.
-fn agent_view(snap: &Snapshot) -> Vec<(View, usize)> {
+/// The AI sessions to show, in display order (`in_order`).
+fn agent_view(snap: &Snapshot) -> Vec<Placed> {
 	agent_view_as(snap, crate::demo::on())
 }
 
 /// `agent_view`, the made-up sessions or the real ones as `demo` says: a
 /// redraw decides once for all its keys (`deck::redraw`).
-fn agent_view_as(snap: &Snapshot, demo: bool) -> Vec<(View, usize)> {
+fn agent_view_as(snap: &Snapshot, demo: bool) -> Vec<Placed> {
 	let sessions = if demo { demo::sessions(snap, now_ms()) } else { super::visible() };
-	let mut unplaced = Vec::new();
-	let mut list: Vec<_> = sessions
-		.into_iter()
-		.filter_map(|s| match snap.ids.iter().position(|x| Some(x) == s.desktop.as_ref()) {
-			Some(index) => Some((s, index)),
-			None => {
-				unplaced.push(format!("{:?} {}", s.tool, s.label));
-				None
-			}
-		})
-		.collect();
-	list.sort_by_cached_key(|(s, i)| (*i, s.tool, s.label.clone()));
+	let list = in_order(sessions, snap);
 
-	// Say which sessions are left out, once each time that changes.
-	unplaced.sort();
+	// Say whose desktop is not known, once each time that changes.
+	let unplaced: Vec<_> = list.iter().filter(|(_, i)| i.is_none()).map(|(s, _)| format!("{:?} {}", s.tool, s.label)).collect();
 	let mut keys = keys();
 	if keys.unplaced != unplaced {
-		log::info!("not shown, desktop unknown: {unplaced:?}");
+		log::info!("desktop unknown, shown as \"?\": {unplaced:?}");
 		keys.unplaced = unplaced;
 	}
 	list
 }
 
+/// `sessions`, each with its desktop index, in display order: by desktop,
+/// then Claude before Codex, those there by a guess (`View::by_parent`) after
+/// the others, then name. Sessions whose desktop is not known (or no longer
+/// exists) come last: a key cannot take the user there, but still shows that
+/// they are at work or waiting. They move to their desktop once a prompt or a
+/// window tells where they are.
+fn in_order(sessions: Vec<View>, snap: &Snapshot) -> Vec<Placed> {
+	let mut list: Vec<Placed> = sessions
+		.into_iter()
+		.map(|s| {
+			let index = snap.ids.iter().position(|x| Some(x) == s.desktop.as_ref());
+			(s, index)
+		})
+		.collect();
+	list.sort_by_cached_key(|(s, i)| (i.unwrap_or(usize::MAX), s.tool, s.by_parent.is_some(), s.label.clone()));
+	list
+}
+
 /// The sessions one redraw shows (`agent_view`), read once so that the AI
 /// keys and the desktop keys are drawn from the same list.
-pub struct Shown(Vec<(View, usize)>);
+pub struct Shown(Vec<Placed>);
 
 /// `Shown` for a redraw: the made-up sessions when `demo` is.
 pub fn shown(snap: &Snapshot, demo: bool) -> Shown {
@@ -153,7 +156,7 @@ pub fn occupants(shown: &Shown, desktops: usize) -> Vec<Option<Occupants>> {
 	occupants_of(&shown.0, desktops)
 }
 
-fn occupants_of(sessions: &[(View, usize)], desktops: usize) -> Vec<Option<Occupants>> {
+fn occupants_of(sessions: &[Placed], desktops: usize) -> Vec<Option<Occupants>> {
 	occupancy::tally(sessions, desktops)
 		.into_iter()
 		.enumerate()
@@ -187,7 +190,7 @@ pub fn go_to_agents_on(desktop: usize) {
 	let sessions = agent_view(&desktops::get().snapshot());
 	match occupancy::most_pressing(&sessions, desktop) {
 		Some(i) => {
-			let (view, _) = &sessions[i];
+			let view = &sessions[i].0;
 			log::info!("desktop agents key: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
 			jump_to(view, desktop);
 		}
@@ -276,7 +279,7 @@ pub fn press_list(device: &str, session: &str) {
 	let Some(i) = keys.lists.find(device, session, &snap, &sessions) else { return };
 	keys.lists.close(device);
 	drop(keys);
-	let (view, desktop) = &sessions[i];
+	let (view, Some(desktop)) = &sessions[i] else { return };
 	log::info!("list: {:?} {} on desktop {}", view.tool, view.label, desktop + 1);
 	jump_to(view, *desktop);
 }
@@ -339,7 +342,7 @@ impl Device {
 }
 
 /// Every device with AI Session keys, by device id, laid out for `sessions`.
-async fn devices(sessions: &[(View, usize)]) -> HashMap<String, Device> {
+async fn devices(sessions: &[Placed]) -> HashMap<String, Device> {
 	let slots = ordered(AGENT).await;
 	let placed: Vec<_> = sessions.iter().map(|(s, desktop)| (s.tool, *desktop)).collect();
 	let keys = keys();
@@ -430,4 +433,39 @@ fn jump_to(view: &View, desktop: usize) {
 		tokio::time::sleep(Duration::from_millis(150)).await;
 		let _ = tokio::task::spawn_blocking(move || super::windows::bring_forward(&view)).await;
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn sessions_go_by_desktop_and_those_with_none_known_come_last() {
+		let snap = Snapshot { names: vec![String::new(); 2], ids: vec!["D0".into(), "D1".into()], current: 0 };
+		let sample = demo::sessions(&snap, 0).remove(0);
+		let view = |label: &str, desktop: Option<&str>, by_parent: Option<&str>| View {
+			label: label.to_owned(),
+			desktop: desktop.map(str::to_owned),
+			by_parent: by_parent.map(str::to_owned),
+			..sample.clone()
+		};
+		let mut sessions = vec![
+			view("lost", None, None),
+			view("closed", Some("D9"), None), // its desktop is no more
+			view("a child", Some("D1"), Some("parent")),
+			view("parent", Some("D1"), None),
+			view("first", Some("D0"), None),
+		];
+		let order = |sessions: &[View]| -> Vec<(String, Option<usize>)> {
+			in_order(sessions.to_vec(), &snap).into_iter().map(|(s, i)| (s.label, i)).collect()
+		};
+		let expect = |list: &[(&str, Option<usize>)]| -> Vec<_> { list.iter().map(|&(l, i)| (l.to_owned(), i)).collect() };
+		assert_eq!(
+			order(&sessions),
+			expect(&[("first", Some(0)), ("parent", Some(1)), ("a child", Some(1)), ("closed", None), ("lost", None)])
+		);
+		// once its desktop is known it goes there
+		sessions[0].desktop = Some("D0".to_owned());
+		assert_eq!(order(&sessions)[..2], expect(&[("first", Some(0)), ("lost", Some(0))]));
+	}
 }

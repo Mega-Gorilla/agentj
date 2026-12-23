@@ -40,8 +40,9 @@ pub fn detail_key(k: usize) -> Option<DetailKey> {
 }
 
 /// The face of key `what` of the detail screen about `s`, on desktop index
-/// `desktop`.
-pub fn face(what: DetailKey, s: &View, desktop: usize, snap: &Snapshot, now: u64) -> String {
+/// `desktop` if that is known. With none there is nowhere to jump to: that
+/// key is dark.
+pub fn face(what: DetailKey, s: &View, desktop: Option<usize>, snap: &Snapshot, now: u64) -> String {
 	let d = &s.detail;
 	match what {
 		DetailKey::Name => render::session_name(s.tool, &s.label),
@@ -50,8 +51,11 @@ pub fn face(what: DetailKey, s: &View, desktop: usize, snap: &Snapshot, now: u64
 			render::state(s.state, s.stale, now.saturating_sub(s.since), since.as_deref())
 		}
 		DetailKey::Desktop => {
-			let name = snap.names.get(desktop).filter(|n| !n.is_empty()).map(String::as_str);
-			render::info("Desktop", &(desktop + 1).to_string(), Some(name.unwrap_or("(no name)")))
+			let name = match desktop {
+				Some(d) => snap.names.get(d).filter(|n| !n.is_empty()).map_or("(no name)", String::as_str),
+				None => "not known",
+			};
+			render::info("Desktop", &render::desktop_number(desktop, s.by_parent.is_some()), Some(name))
 		}
 		DetailKey::Folder => render::info("Folder", d.folder.as_deref().unwrap_or("-"), None),
 		DetailKey::PlacedBy => render::info("Placed by", d.placed_by, None),
@@ -64,7 +68,7 @@ pub fn face(what: DetailKey, s: &View, desktop: usize, snap: &Snapshot, now: u64
 			render::info("Background", kinds.first().map_or("none", String::as_str), kinds.get(1).map(String::as_str))
 		}
 		DetailKey::Asks => render::info("Approvals", &d.asks.to_string(), Some("waiting")),
-		DetailKey::Jump => render::jump_button(desktop),
+		DetailKey::Jump => desktop.map_or_else(crate::render::empty, render::jump_button),
 		DetailKey::Hide => render::hide_button(),
 	}
 }
@@ -106,14 +110,29 @@ mod tests {
 		let sessions = super::super::demo::sessions(&shown, now);
 		assert!(!sessions.is_empty());
 		for s in &sessions {
-			let desktop = shown.ids.iter().position(|id| Some(id) == s.desktop.as_ref()).unwrap();
+			let desktop = shown.ids.iter().position(|id| Some(id) == s.desktop.as_ref());
+			assert!(desktop.is_some());
 			for what in DETAIL_KEYS {
 				let key = face(what, s, desktop, &shown, now);
 				assert!(!key.contains("Real desktop"), "{what:?} of {} shows a real name", s.label);
 			}
 		}
-		let desktop = face(DetailKey::Desktop, &sessions[0], 1, &shown, now);
+		let desktop = face(DetailKey::Desktop, &sessions[0], Some(1), &shown, now);
 		assert!(desktop.contains(crate::demo::DESKTOP_NAMES[1]));
+	}
+
+	#[test]
+	fn the_detail_screen_says_when_the_desktop_is_guessed_or_not_known() {
+		let snap = Snapshot { names: vec!["one".to_owned()], ids: vec!["D0".to_owned()], current: 0 };
+		let known = super::super::demo::sessions(&snap, 0).remove(0);
+		let guess = View { by_parent: Some("parent".to_owned()), ..known.clone() };
+		let desktop = |s: &View, on| face(DetailKey::Desktop, s, on, &snap, 0);
+		assert!(desktop(&known, Some(0)).contains(">1<"));
+		assert!(desktop(&guess, Some(0)).contains(">1?<") && desktop(&guess, Some(0)).contains(">one<"));
+		assert!(desktop(&known, None).contains(">?<"));
+		// nowhere to go: no Jump key
+		assert_eq!(face(DetailKey::Jump, &known, None, &snap, 0), crate::render::empty());
+		assert_ne!(face(DetailKey::Jump, &guess, Some(0), &snap, 0), crate::render::empty());
 	}
 
 	#[test]

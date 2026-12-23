@@ -31,7 +31,7 @@ use std::time::Instant;
 
 use super::occupancy::pressing_order;
 use super::screen::IDLE;
-use crate::agents::View;
+use crate::agents::Placed;
 use crate::desktops::Snapshot;
 
 /// One device's open list.
@@ -150,7 +150,7 @@ impl Lists {
 	/// Open the list of the sessions on the desktop with GUID `desktop` on
 	/// `device`, in place of any list open there. Returns false, opening
 	/// nothing, when that desktop has gone or no session is on it.
-	pub fn open(&mut self, device: &str, desktop: &str, snap: &Snapshot, sessions: &[(View, usize)], now: Instant) -> bool {
+	pub fn open(&mut self, device: &str, desktop: &str, snap: &Snapshot, sessions: &[Placed], now: Instant) -> bool {
 		let Some(index) = snap.ids.iter().position(|id| id == desktop) else { return false };
 		let order: Vec<String> = pressing_order(sessions, index).into_iter().map(|i| sessions[i].0.id.clone()).collect();
 		if order.is_empty() {
@@ -228,9 +228,9 @@ impl Lists {
 
 	/// The session `session` of the list on `device`, as an index into
 	/// `sessions`: `None` once it has left the list's desktop.
-	pub fn find(&self, device: &str, session: &str, snap: &Snapshot, sessions: &[(View, usize)]) -> Option<usize> {
+	pub fn find(&self, device: &str, session: &str, snap: &Snapshot, sessions: &[Placed]) -> Option<usize> {
 		let list = self.open.get(device)?;
-		let here = |desktop: usize| snap.ids.get(desktop) == Some(&list.desktop);
+		let here = |desktop: Option<usize>| desktop.and_then(|d| snap.ids.get(d)) == Some(&list.desktop);
 		sessions.iter().position(|(s, desktop)| s.id == session && here(*desktop))
 	}
 
@@ -245,7 +245,7 @@ impl Lists {
 	/// For a redraw: bring every list up to date with `sessions`, closing
 	/// those whose desktop or sessions have all gone and those left alone for
 	/// `IDLE`, and give what each shows, by device.
-	pub fn update(&mut self, snap: &Snapshot, sessions: &[(View, usize)], now: Instant) -> HashMap<String, Shown> {
+	pub fn update(&mut self, snap: &Snapshot, sessions: &[Placed], now: Instant) -> HashMap<String, Shown> {
 		let mut out = HashMap::new();
 		let mut closed = Vec::new();
 		self.open.retain(|device, list| {
@@ -304,7 +304,7 @@ impl Lists {
 impl List {
 	/// Keep up with `sessions`: a newcomer to the desktop goes after the last.
 	/// `None` when the desktop has gone, or nobody is left on it.
-	fn follow(&mut self, snap: &Snapshot, sessions: &[(View, usize)]) -> Option<Shown> {
+	fn follow(&mut self, snap: &Snapshot, sessions: &[Placed]) -> Option<Shown> {
 		let desktop = snap.ids.iter().position(|id| *id == self.desktop)?;
 		let here = pressing_order(sessions, desktop);
 		if here.is_empty() {
@@ -326,9 +326,9 @@ mod tests {
 	use std::time::Duration;
 
 	use super::*;
-	use crate::agents::{Detail, State, Tool};
+	use crate::agents::{Detail, State, Tool, View};
 
-	fn session(id: &str, state: State, desktop: usize) -> (View, usize) {
+	fn session(id: &str, state: State, desktop: usize) -> Placed {
 		let view = View {
 			id: id.to_owned(),
 			tool: Tool::Claude,
@@ -337,17 +337,18 @@ mod tests {
 			stale: false,
 			since: 0,
 			desktop: None,
+			by_parent: None,
 			window: None,
 			detail: Detail::default(),
 		};
-		(view, desktop)
+		(view, Some(desktop))
 	}
 
 	fn snap(ids: &[&str]) -> Snapshot {
 		Snapshot { names: vec![String::new(); ids.len()], ids: ids.iter().map(|s| (*s).to_owned()).collect(), current: 0 }
 	}
 
-	fn ids<'a>(sessions: &'a [(View, usize)], shown: &Shown) -> Vec<Option<&'a str>> {
+	fn ids<'a>(sessions: &'a [Placed], shown: &Shown) -> Vec<Option<&'a str>> {
 		shown.picks.iter().map(|p| p.map(|i| sessions[i].0.id.as_str())).collect()
 	}
 
@@ -428,7 +429,7 @@ mod tests {
 		assert_eq!(lists.key_up("deck", "k0"), KeyUp::List(Some("a".into())));
 		// that session must still be on the list's desktop
 		assert_eq!(lists.find("deck", "a", &snap, &sessions), Some(0));
-		sessions[0].1 = 1;
+		sessions[0].1 = Some(1);
 		assert_eq!(lists.find("deck", "a", &snap, &sessions), None);
 		sessions.remove(0);
 		assert_eq!(lists.find("deck", "a", &snap, &sessions), None);

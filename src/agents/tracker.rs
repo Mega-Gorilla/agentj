@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use super::event::{Event, Hook, next_state};
 use super::model::{Detail, State, Tool, View};
+use super::names::ClaudeRead;
 use super::session::{Evidence, Session};
 use super::windows::{CLAUDE_APP_TITLE, is_titled, typed_from};
 use crate::win::window::WindowInfo;
@@ -15,6 +16,9 @@ use crate::win::window::WindowInfo;
 const SWEEP_IDLE_MS: u64 = 30 * 60 * 1000;
 /// How often a session's name is read again from disk.
 const NAME_REFRESH_MS: u64 = 10_000;
+/// How far up to look for a session with a known desktop, from one started by
+/// another (`Tracker::placed_ancestor`).
+const ANCESTORS: usize = 8;
 /// Codex names its automatic approval-review subagents like this.
 const CODEX_REVIEWER: &str = "Guardian review";
 
@@ -31,13 +35,23 @@ pub fn key(tool: Tool, session_id: &str) -> String {
 	format!("{tool:?}:{session_id}")
 }
 
-/// What is due to be read from disk (`Tracker::names_due`). A transcript is
-/// (session key, path, how far it has been read).
+/// A transcript due to be read.
+pub struct TranscriptDue {
+	/// Of the session in `Tracker::sessions`.
+	pub key: String,
+	/// The session's id.
+	pub id: String,
+	pub path: String,
+	/// How far it has been read.
+	pub offset: u64,
+}
+
+/// What is due to be read from disk (`Tracker::names_due`).
 pub struct NamesDue {
-	pub claude: Vec<(String, String, u64)>,
+	pub claude: Vec<TranscriptDue>,
 	/// Whether the Codex thread names and settings are.
 	pub codex: bool,
-	pub codex_threads: Vec<(String, String, u64)>,
+	pub codex_threads: Vec<TranscriptDue>,
 }
 
 #[derive(Default)]
@@ -138,10 +152,17 @@ impl Tracker {
 			.filter(|(_, s)| s.visible())
 			.map(|(id, s)| {
 				let (state, since) = s.shown(now, codex_auto_review);
-				let (desktop, placed_by) = match (&s.desktop, self.namesake_desktop(s)) {
-					(Some(desktop), _) => (Some(desktop.clone()), s.desktop_from.label()),
-					(None, Some(desktop)) => (Some(desktop), "Claude namesake"),
-					(None, None) => (None, Evidence::Unknown.label()),
+				let (mut window, mut by_parent) = (s.window, None);
+				let (desktop, placed_by) = if s.desktop.is_some() {
+					(s.desktop.clone(), s.desktop_from.label())
+				} else if let Some(desktop) = self.namesake_desktop(s) {
+					(Some(desktop), "Claude namesake")
+				} else if let Some(parent) = self.placed_ancestor(s) {
+					window = parent.window;
+					by_parent = Some(parent.label());
+					(parent.desktop.clone(), "Parent session")
+				} else {
+					(None, Evidence::Unknown.label())
 				};
 				let detail = Detail {
 					folder: s.folder(),
@@ -158,7 +179,8 @@ impl Tracker {
 					stale: s.is_stale(now),
 					since,
 					desktop,
-					window: s.window,
+					by_parent,
+					window,
 					detail,
 				}
 			})
@@ -192,6 +214,23 @@ impl Tracker {
 			.filter_map(|s| s.desktop.as_deref());
 		let first = desktops.next()?;
 		desktops.all(|d| d == first).then(|| first.to_owned())
+	}
+
+	/// A session started by another one, whose own window has never been
+	/// opened, borrows the place of the one that started it: there it is
+	/// reached from, and most often it is opened there. If that one's desktop
+	/// is not known either, of the one that started that, and so on. A guess,
+	/// so it is not stored: its own window, or a prompt, says better.
+	fn placed_ancestor(&self, s: &Session) -> Option<&Session> {
+		let mut parent = s.parent.as_deref()?;
+		for _ in 0..ANCESTORS {
+			let above = self.sessions.get(&key(s.tool, parent))?;
+			if above.desktop.is_some() {
+				return Some(above);
+			}
+			parent = above.parent.as_deref()?;
+		}
+		None
 	}
 
 	/// Put `tool`'s sessions on the desktop of the app window that shows them
@@ -299,7 +338,11 @@ impl Tracker {
 		let due = |s: &Session| s.ended.is_none() && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
 		let transcripts = |tool: Tool| {
 			let of_tool = self.sessions.iter().filter(move |(_, s)| s.tool == tool && due(s));
-			of_tool.filter_map(|(k, s)| Some((k.clone(), s.transcript.clone()?, s.read_to))).collect()
+			of_tool
+				.filter_map(|(k, s)| {
+					Some(TranscriptDue { key: k.clone(), id: s.id.clone(), path: s.transcript.clone()?, offset: s.read_to })
+				})
+				.collect()
 		};
 		NamesDue {
 			claude: transcripts(Tool::Claude),
@@ -315,18 +358,23 @@ impl Tracker {
 		}
 	}
 
-	/// What was read from a Claude session's transcript: its newest title, if
-	/// one was found, and how far the transcript has been read. Returns
-	/// whether its name changed.
-	pub fn claude_title_read(&mut self, key: &str, title: Option<String>, offset: u64, now: u64) -> bool {
+	/// What was read from a Claude session's transcript: its newest title and
+	/// the session that started it, if found, and how far it has been read.
+	/// Returns whether its name or that session changed.
+	pub fn claude_read(&mut self, key: &str, read: ClaudeRead, now: u64) -> bool {
 		let Some(s) = self.sessions.get_mut(key) else { return false };
 		s.name_checked = now;
-		s.read_to = offset;
-		if title.is_some() && title != s.name {
-			s.name = title;
-			return true;
+		s.read_to = read.read_to;
+		let mut any = false;
+		if read.title.is_some() && read.title != s.name {
+			s.name = read.title;
+			any = true;
 		}
-		false
+		if read.parent.is_some() && read.parent != s.parent {
+			s.parent = read.parent;
+			any = true;
+		}
+		any
 	}
 
 	/// What was read from a Codex thread's transcript: whether approval

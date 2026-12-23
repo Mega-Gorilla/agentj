@@ -2,7 +2,7 @@
 //! tool, the most pressing first. Counted from the same list as the AI keys
 //! (`agent_view`), across all its pages.
 
-use crate::agents::{State, Tool, View};
+use crate::agents::{Placed, State, Tool};
 
 /// The sessions on one desktop: (state, stalled) of each, by tool, the most
 /// pressing first.
@@ -60,11 +60,12 @@ fn rank((state, stale): (State, bool)) -> u8 {
 	if stale { 7 } else { state.urgency() * 2 }
 }
 
-/// The sessions on each of `desktops` desktops, from `(session, desktop index)`.
-pub fn tally(sessions: &[(View, usize)], desktops: usize) -> Vec<Tally> {
+/// The sessions on each of `desktops` desktops. Those whose desktop is not
+/// known are on none.
+pub fn tally(sessions: &[Placed], desktops: usize) -> Vec<Tally> {
 	let mut out: Vec<Tally> = (0..desktops).map(|_| Tally::default()).collect();
 	for (s, desktop) in sessions {
-		let Some(t) = out.get_mut(*desktop) else { continue };
+		let Some(t) = desktop.and_then(|d| out.get_mut(d)) else { continue };
 		let row = match s.tool {
 			Tool::Claude => &mut t.claude,
 			Tool::Codex => &mut t.codex,
@@ -81,8 +82,8 @@ pub fn tally(sessions: &[(View, usize)], desktops: usize) -> Vec<Tally> {
 /// The sessions whose names a Desktop key shows, as indexes into `sessions`,
 /// in the order it shows them: the one that colours it (`key_rank`) first,
 /// idle ones last; within one state, the one that has been in it longest.
-pub fn key_sessions(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> {
-	let mut here: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1 == desktop).collect();
+pub fn key_sessions(sessions: &[Placed], desktop: usize) -> Vec<usize> {
+	let mut here: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1 == Some(desktop)).collect();
 	here.sort_by_key(|&i| {
 		let s = &sessions[i].0;
 		(key_rank((s.state, s.stale)).unwrap_or((4, s.state.urgency())), s.since)
@@ -94,8 +95,8 @@ pub fn key_sessions(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> {
 /// `sessions`; within one state, the one that has waited longest first. The
 /// order of the list a held Desktop Agents key opens, so that its first is
 /// where a press goes (`most_pressing`).
-pub fn pressing_order(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> {
-	let mut here: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1 == desktop).collect();
+pub fn pressing_order(sessions: &[Placed], desktop: usize) -> Vec<usize> {
+	let mut here: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1 == Some(desktop)).collect();
 	here.sort_by_key(|&i| {
 		let s = &sessions[i].0;
 		(rank((s.state, s.stale)), s.since)
@@ -105,16 +106,16 @@ pub fn pressing_order(sessions: &[(View, usize)], desktop: usize) -> Vec<usize> 
 
 /// The session on a desktop to go to: the most pressing there, as an index
 /// into `sessions`; within one state, the one that has waited longest.
-pub fn most_pressing(sessions: &[(View, usize)], desktop: usize) -> Option<usize> {
+pub fn most_pressing(sessions: &[Placed], desktop: usize) -> Option<usize> {
 	pressing_order(sessions, desktop).first().copied()
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::agents::Detail;
+	use crate::agents::{Detail, View};
 
-	fn session(tool: Tool, state: State, stale: bool, desktop: usize) -> (View, usize) {
+	fn session(tool: Tool, state: State, stale: bool, desktop: usize) -> Placed {
 		let view = View {
 			id: String::new(),
 			tool,
@@ -123,10 +124,11 @@ mod tests {
 			stale,
 			since: 0,
 			desktop: None,
+			by_parent: None,
 			window: None,
 			detail: Detail::default(),
 		};
-		(view, desktop)
+		(view, Some(desktop))
 	}
 
 	#[test]
@@ -141,6 +143,14 @@ mod tests {
 		assert_eq!((t[0].claude.len(), t[0].codex.len()), (1, 2));
 		assert!(t[1].is_empty());
 		assert!(t[2].claude.is_empty() && t[2].codex == [(State::Done, false)]);
+	}
+
+	#[test]
+	fn a_session_with_no_desktop_is_on_none() {
+		let lost = (session(Tool::Claude, State::Permission, false, 0).0, None);
+		let sessions = [lost, session(Tool::Claude, State::Idle, false, 0)];
+		assert_eq!(tally(&sessions, 1)[0].claude, [(State::Idle, false)]);
+		assert_eq!((key_sessions(&sessions, 0), pressing_order(&sessions, 0)), (vec![1], vec![1]));
 	}
 
 	#[test]

@@ -557,3 +557,70 @@ fn a_session_remembers_the_window_that_placed_it() {
 	assert!(t.place_by_windows(&[at(5, window("alpha", "D1"))]));
 	assert_eq!(t.sessions[&key(Tool::Claude, "a")].window, Some(5));
 }
+
+// ---- sessions started by another one
+
+/// Session `id` started by `parent`, its own desktop as given.
+fn child(id: &str, parent: &str, desktop: Option<&str>) -> Session {
+	Session { parent: Some(parent.to_owned()), ..named(Tool::Claude, id, id, desktop) }
+}
+
+fn shown(t: &Tracker, id: &str) -> View {
+	t.views(0, false).into_iter().find(|v| v.id == key(Tool::Claude, id)).unwrap()
+}
+
+#[test]
+fn a_session_with_no_place_of_its_own_borrows_that_of_the_one_that_started_it() {
+	let parent = Session { window: Some(7), ..named(Tool::Claude, "p", "parent", Some("D1")) };
+	let mut t = tracker(vec![parent, child("c", "p", None)]);
+	let view = shown(&t, "c");
+	assert_eq!((view.desktop.as_deref(), view.window, view.by_parent.as_deref()), (Some("D1"), Some(7), Some("parent")));
+	assert_eq!(view.detail.placed_by, "Parent session");
+	// it follows the parent, and is not recorded as its own
+	t.place_by_windows(&[window("parent", "D2")]);
+	assert_eq!(shown(&t, "c").desktop.as_deref(), Some("D2"));
+	assert_eq!(t.sessions[&key(Tool::Claude, "c")].desktop, None);
+	// its own window says better
+	t.place_by_windows(&[window("parent", "D2"), window("c", "D3")]);
+	let view = shown(&t, "c");
+	assert_eq!((view.desktop.as_deref(), view.by_parent, view.detail.placed_by), (Some("D3"), None, "App window"));
+}
+
+#[test]
+fn the_nearest_one_above_with_a_place_counts() {
+	let t = tracker(vec![
+		named(Tool::Claude, "p", "parent", Some("D1")),
+		child("c", "p", None),
+		child("g", "c", None),
+		child("placed", "p", Some("D2")),
+		child("h", "placed", None),
+	]);
+	assert_eq!(shown(&t, "g").desktop.as_deref(), Some("D1"));
+	assert_eq!(shown(&t, "h").desktop.as_deref(), Some("D2"));
+}
+
+#[test]
+fn with_no_place_above_the_desktop_stays_unknown() {
+	// the parent not known here, or without a place itself; and no endless
+	// search should two name each other
+	let t = tracker(vec![child("c", "gone", None), child("a", "b", None), child("b", "a", None)]);
+	for id in ["c", "a", "b"] {
+		let view = shown(&t, id);
+		assert_eq!((view.desktop, view.by_parent, view.detail.placed_by), (None, None, "Unknown"), "{id}");
+	}
+}
+
+#[test]
+fn what_a_transcript_says_is_kept_until_it_says_otherwise() {
+	let mut t = tracker(vec![Session::new(Tool::Claude, "c", 0)]);
+	let id = key(Tool::Claude, "c");
+	let read = |title: Option<&str>, parent: Option<&str>, read_to| ClaudeRead {
+		title: title.map(str::to_owned),
+		parent: parent.map(str::to_owned),
+		read_to,
+	};
+	assert!(t.claude_read(&id, read(Some("child"), Some("p"), 10), 1));
+	assert!(!t.claude_read(&id, read(None, None, 20), 2));
+	let s = &t.sessions[&id];
+	assert_eq!((s.name.as_deref(), s.parent.as_deref(), s.read_to), (Some("child"), Some("p"), 20));
+}

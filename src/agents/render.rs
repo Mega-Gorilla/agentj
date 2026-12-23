@@ -20,8 +20,10 @@ pub struct AgentCard<'a> {
 	pub name: &'a str,
 	pub state: State,
 	pub stale: bool,
-	/// 0-based desktop index
-	pub desktop: usize,
+	/// 0-based desktop index, if known
+	pub desktop: Option<usize>,
+	/// the desktop is a guess (`View::by_parent`)
+	pub guess: bool,
 	/// time in the current state
 	pub elapsed_ms: u64,
 	/// the session is on the desktop being shown
@@ -127,13 +129,24 @@ pub fn tool_row(tool: Tool, sessions: &[(State, bool)]) -> ToolRow {
 	}
 }
 
+/// A session's desktop number: "3", "3?" for a guess, "?" when not known.
+pub fn desktop_number(desktop: Option<usize>, guess: bool) -> String {
+	match desktop {
+		Some(d) => format!("{}{}", d + 1, if guess { "?" } else { "" }),
+		None => "?".to_owned(),
+	}
+}
+
 /// One AI session: tool, desktop number, name, state and how long it has been in it.
 pub fn agent(card: &AgentCard) -> String {
 	let (background, label, label_colour) = look(card.state, card.stale);
 	let (tool, tool_colour) = tool_on(card.tool, card.state, card.stale);
+	let number = desktop_number(card.desktop, card.guess);
+	// a guess on desktop 10 or later needs more room, to the left
+	let width = if number.len() > 2 { 42 } else { 32 };
+	let (x, middle) = (132 - width, 132 - width / 2);
 	let desktop = format!(
-		r##"<rect x="100" y="12" width="32" height="26" rx="5" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="2"/><text x="116" y="25" font-size="18" font-weight="700" fill="#FFFFFF" fill-opacity="0.7" text-anchor="middle" dominant-baseline="central">{}</text>"##,
-		card.desktop + 1
+		r##"<rect x="{x}" y="12" width="{width}" height="26" rx="5" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="2"/><text x="{middle}" y="25" font-size="18" font-weight="700" fill="#FFFFFF" fill-opacity="0.7" text-anchor="middle" dominant-baseline="central">{number}</text>"##
 	);
 	let (name, name_size) = fit(card.name, 30.0, 15.0);
 	let (status, status_size) = fit(&format!("{label} {}", elapsed(card.elapsed_ms)), 22.0, 14.0);
