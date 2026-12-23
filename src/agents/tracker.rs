@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::event::{Event, Hook, next_state};
 use super::model::{Detail, State, Tool, View};
 use super::names::{ClaudeRead, Reviewer};
-use super::session::{Evidence, Session};
+use super::session::{Evidence, Session, TurnReviewer};
 use super::windows::{CLAUDE_APP_TITLE, is_titled, typed_from};
 use crate::win::window::WindowInfo;
 
@@ -36,6 +36,7 @@ pub fn key(tool: Tool, session_id: &str) -> String {
 }
 
 /// A transcript due to be read.
+#[derive(Debug, PartialEq)]
 pub struct TranscriptDue {
 	/// Of the session in `Tracker::sessions`.
 	pub key: String,
@@ -363,11 +364,18 @@ impl Tracker {
 		}
 	}
 
-	/// What was read from a Claude session's transcript: its newest title and
-	/// the session that started it, if found, and how far it has been read.
+	/// The session whose transcript was read, unless a hook has named another
+	/// one since: then what was read, and how far, says nothing about that.
+	fn read_from(&mut self, key: &str, path: &str) -> Option<&mut Session> {
+		self.sessions.get_mut(key).filter(|s| s.transcript.as_deref() == Some(path))
+	}
+
+	/// What was read from a Claude session's transcript (`path`): its newest
+	/// title and the session that started it, if found, and how far it has been
+	/// read.
 	/// Returns whether its name or that session changed.
-	pub fn claude_read(&mut self, key: &str, read: ClaudeRead, now: u64) -> bool {
-		let Some(s) = self.sessions.get_mut(key) else { return false };
+	pub fn claude_read(&mut self, key: &str, path: &str, read: ClaudeRead, now: u64) -> bool {
+		let Some(s) = self.read_from(key, path) else { return false };
 		s.name_checked = now;
 		s.read_to = read.read_to;
 		let mut any = false;
@@ -382,24 +390,26 @@ impl Tracker {
 		any
 	}
 
-	/// What was read from a Codex thread's transcript: who reviews its approval
-	/// requests (`None` = nothing new), and how far it has been read. Returns
-	/// whether that changed.
-	pub fn codex_reviewer_read(&mut self, key: &str, reviewer: Option<Reviewer>, offset: u64, now: u64) -> bool {
-		let Some(s) = self.sessions.get_mut(key) else { return false };
+	/// What was read from a Codex thread's transcript (`path`): who reviews the
+	/// approval requests of its newest turn (`None` = no new turn), and how far
+	/// it has been read. Returns whether that changed.
+	pub fn codex_reviewer_read(&mut self, key: &str, path: &str, reviewer: Option<Reviewer>, offset: u64, now: u64) -> bool {
+		let Some(s) = self.read_from(key, path) else { return false };
 		s.reviewer_checked = now;
 		s.read_to = offset;
-		let auto_review = match reviewer {
+		let reviewer = match reviewer {
 			None => return false,
-			Some(Reviewer::Auto) => Some(true),
-			Some(Reviewer::User) => Some(false),
+			Some(Reviewer::Of(reviewer)) => Some(reviewer),
 			Some(Reviewer::Unknown) => None,
 		};
-		if auto_review == s.auto_review {
+		if reviewer == s.reviewer {
 			return false;
 		}
-		s.auto_review = auto_review;
-		log::info!("Codex {}: approval requests go to: {reviewer:?}", s.label());
+		let auto = |r: &Option<TurnReviewer>| r.as_ref().map(|r| r.auto);
+		if auto(&reviewer) != auto(&s.reviewer) {
+			log::info!("Codex {}: automatic review: {:?}", s.label(), auto(&reviewer));
+		}
+		s.reviewer = reviewer;
 		true
 	}
 

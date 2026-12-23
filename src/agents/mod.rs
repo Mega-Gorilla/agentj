@@ -20,8 +20,8 @@
 //! window that was in front when the user sent a prompt (`front`). A Codex
 //! thread with neither borrows the desktop of the Claude session with the
 //! same name, and a Claude session that another one started, that of the one
-//! that did, shown as a guess. An ended session is kept for a while, unseen, so that a resumed
-//! one still has its name and desktop.
+//! that did, shown as a guess. An ended session is kept for a while, unseen,
+//! so that a resumed one still has its name and desktop.
 //!
 //! This file holds the shared state and what the rest of the plugin calls.
 
@@ -224,10 +224,22 @@ pub async fn maintain() {
 	};
 
 	let found = tokio::task::spawn_blocking(move || {
-		let transcripts: Vec<_> =
-			due.claude.into_iter().map(|d| (d.key, names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset))).collect();
-		let reviewers: Vec<_> =
-			due.codex_threads.into_iter().map(|d| (d.key, names::codex_reviewer(std::path::Path::new(&d.path), d.offset))).collect();
+		let transcripts: Vec<_> = due
+			.claude
+			.into_iter()
+			.map(|d| {
+				let read = names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset);
+				(d.key, d.path, read)
+			})
+			.collect();
+		let reviewers: Vec<_> = due
+			.codex_threads
+			.into_iter()
+			.map(|d| {
+				let read = names::codex_reviewer(std::path::Path::new(&d.path), d.offset);
+				(d.key, d.path, read)
+			})
+			.collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
 		(transcripts, reviewers, codex, windows::app_windows(Tool::Claude))
 	})
@@ -237,11 +249,11 @@ pub async fn maintain() {
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
-		for (key, read) in transcripts {
-			any |= tracker.claude_read(&key, read, now);
+		for (key, path, read) in transcripts {
+			any |= tracker.claude_read(&key, &path, read, now);
 		}
-		for (key, (reviewer, offset)) in reviewers {
-			any |= tracker.codex_reviewer_read(&key, reviewer, offset, now);
+		for (key, path, (reviewer, offset)) in reviewers {
+			any |= tracker.codex_reviewer_read(&key, &path, reviewer, offset, now);
 		}
 		if let Some((names, auto_review)) = codex {
 			if CODEX_AUTO_REVIEW.swap(auto_review, Ordering::Relaxed) != auto_review {
