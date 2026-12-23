@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::paths;
 
@@ -12,17 +12,29 @@ use crate::paths;
 /// folder an agent keeps them in (`folder`). Anything that can reach the
 /// listener can name a path, and opening one on a network share, or a device,
 /// connects to it. So it has to be in there by the path alone, and then not
-/// lead out again through a link, which is looked for from the folder down,
-/// never past one. The folder itself may be one: the user's own doing.
-fn may_open(path: &Path, folder: &Path) -> std::io::Result<bool> {
-	let Some(below) = depth_in(path, folder) else { return Ok(false) };
-	let on_the_way: Vec<_> = path.ancestors().take(below).collect();
+/// lead out again through a link, which is looked for from the top down, never
+/// past one. The folder itself may be anywhere the user has put it, unless it
+/// has to be on this computer (`here`): then nothing is opened if it is on a
+/// share, or if there is a link further up, which may lead to one.
+fn may_open(path: &Path, folder: &Path, here: bool) -> std::io::Result<bool> {
+	let Some(mut levels) = depth_in(path, folder) else { return Ok(false) };
+	if here {
+		let Some(parts) = parts(folder).filter(|parts| own_drive(&parts[0])) else { return Ok(false) };
+		levels += parts.len() - 2; // all but the drive and its root
+	}
+	let on_the_way: Vec<_> = path.ancestors().take(levels).collect();
 	for part in on_the_way.into_iter().rev() {
 		if std::fs::symlink_metadata(part)?.is_symlink() {
 			return Ok(false);
 		}
 	}
 	Ok(true)
+}
+
+/// Whether `drive`, the first of a path's `parts`, is a drive letter and not
+/// one given to a network share. Asking does not connect to it.
+fn own_drive(drive: &str) -> bool {
+	drive.len() == 1 && !crate::win::file::is_remote_drive(drive)
 }
 
 /// How many levels below `folder` the transcript `path` is, by the paths
@@ -62,10 +74,19 @@ fn parts(path: &Path) -> Option<Vec<String>> {
 /// title can be anywhere in the file, so the first call reads all of it and
 /// later calls only what was added.
 pub fn claude_title(path: &Path, offset: u64) -> (Option<String>, u64) {
-	if !may_open(path, &paths::claude_home().join("projects")).unwrap_or(false) {
+	let folders = claude_folders(std::env::var_os("CLAUDE_CONFIG_DIR"));
+	if !folders.iter().any(|folder| may_open(path, folder, false).unwrap_or(false)) {
 		return (None, offset);
 	}
 	title_from(path, offset)
+}
+
+/// Where Claude Code keeps its transcripts: in `~/.claude`, or in the folder
+/// the user has named instead (`CLAUDE_CONFIG_DIR`). A session may have been
+/// started without that, so in either.
+fn claude_folders(moved: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+	let homes = [Some(paths::claude_home()), moved.map(PathBuf::from)];
+	homes.into_iter().flatten().map(|home| home.join("projects")).collect()
 }
 
 fn title_from(path: &Path, mut offset: u64) -> (Option<String>, u64) {
@@ -110,9 +131,14 @@ const TAIL_STEPS: [u64; 3] = [1 << 20, 8 << 20, 64 << 20];
 
 /// Who reviews the approval requests of the turn `turn` of a Codex thread, as
 /// its transcript says: the automatic reviewer (`true`) or the user. `None` =
-/// it does not say; an error = it could not be read.
+/// it does not say, or is not on this computer (reading it would go over the
+/// network, for no more than a better guess); an error = it could not be read.
 pub fn codex_reviewer(path: &Path, turn: &str) -> std::io::Result<Option<bool>> {
-	if !may_open(path, &paths::codex_home().join("sessions"))? {
+	reviewer_in(&paths::codex_home().join("sessions"), path, turn)
+}
+
+fn reviewer_in(folder: &Path, path: &Path, turn: &str) -> std::io::Result<Option<bool>> {
+	if !may_open(path, folder, true)? {
 		return Ok(None);
 	}
 	reviewer_from(path, turn, &TAIL_STEPS)
@@ -346,7 +372,8 @@ mod tests {
 			r"C:\Users\me\.codex\a.jsonl",
 			"",
 		] {
-			assert!(!may_open(Path::new(path), folder).unwrap(), "{path}");
+			assert!(!may_open(Path::new(path), folder, false).unwrap(), "{path}");
+			assert!(!may_open(Path::new(path), folder, true).unwrap(), "{path}");
 			assert_eq!(codex_reviewer(Path::new(path), "t1").unwrap(), None, "{path}");
 			assert_eq!(claude_title(Path::new(path), 7), (None, 7), "{path}");
 		}
@@ -354,6 +381,9 @@ mod tests {
 		let share = Path::new(r"\\nas\home\codex\sessions");
 		assert_eq!(depth_in(Path::new(r"\\?\UNC\NAS\home\codex\sessions\2030\a.jsonl"), share), Some(2));
 		assert_eq!(depth_in(Path::new(r"\\nas\other\codex\sessions\a.jsonl"), share), None);
+		// but not where it has to be on this computer: no such share is looked for
+		assert!(!may_open(Path::new(r"\\nas\home\codex\sessions\a.jsonl"), share, true).unwrap());
+		assert!(!own_drive(r"\\nas\home") && own_drive("c"));
 		// and with no folder to go by, nothing is opened
 		assert_eq!(depth_in(Path::new(r"C:\a.jsonl"), Path::new("")), None);
 		assert_eq!(depth_in(Path::new(r"C:\a.jsonl"), Path::new(r"C:\")), None);
@@ -369,30 +399,52 @@ mod tests {
 	fn a_transcript_is_not_opened_through_a_link() {
 		let dir = paths::test_folder("links");
 		let (folder, outside) = (dir.join("sessions"), dir.join("outside"));
+		let both = |path: &Path, folder: &Path| [false, true].map(|here| may_open(path, folder, here).unwrap());
 		for made in [folder.join("2030"), outside.join("2030")] {
 			std::fs::create_dir_all(&made).unwrap();
 			std::fs::write(made.join("a.jsonl"), "").unwrap();
 		}
-		assert!(may_open(&folder.join(r"2030\a.jsonl"), &folder).unwrap());
+		assert_eq!(both(&folder.join(r"2030\a.jsonl"), &folder), [true, true]);
 		// not there: that is not for good
-		assert!(may_open(&folder.join(r"2030\b.jsonl"), &folder).is_err());
+		assert!(may_open(&folder.join(r"2030\b.jsonl"), &folder, true).is_err());
 
 		// a folder on the way, next to the file or further up
 		junction(&outside, &folder.join("linked"));
 		junction(&outside.join("2030"), &folder.join(r"2030\linked"));
 		for path in [r"linked\2030\a.jsonl", r"2030\linked\a.jsonl", r"linked\not\there.jsonl"] {
-			assert!(!may_open(&folder.join(path), &folder).unwrap(), "{path}");
+			assert_eq!(both(&folder.join(path), &folder), [false, false], "{path}");
 		}
 		// the file itself
 		let link = folder.join(r"2030\link.jsonl");
 		if paths::link_made(&outside.join(r"2030\a.jsonl"), &link) {
-			assert!(!may_open(&link, &folder).unwrap());
+			assert_eq!(both(&link, &folder), [false, false]);
 		}
-		// a user who keeps the whole folder elsewhere has linked it there
+		// a user who keeps the whole folder elsewhere has linked it there, or
+		// one further up; that may be on a share, which is not looked into
 		let moved = dir.join("moved");
 		junction(&folder, &moved);
-		assert!(may_open(&moved.join(r"2030\a.jsonl"), &moved).unwrap());
+		assert_eq!(both(&moved.join(r"2030\a.jsonl"), &moved), [true, false]);
+		std::fs::write(folder.join(r"2030\a.jsonl"), turn("t1", "\"auto_review\"")).unwrap();
+		assert_eq!(reviewer_in(&folder, &folder.join(r"2030\a.jsonl"), "t1").unwrap(), Some(true));
+		assert_eq!(reviewer_in(&moved, &moved.join(r"2030\a.jsonl"), "t1").unwrap(), None);
+		junction(&dir, &outside.join("up"));
+		let further_up = outside.join(r"up\sessions");
+		assert_eq!(both(&further_up.join(r"2030\a.jsonl"), &further_up), [true, false]);
 		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn claude_transcripts_are_read_where_the_user_has_moved_them() {
+		let usual = paths::claude_home().join("projects");
+		assert_eq!(claude_folders(None), std::slice::from_ref(&usual));
+		let moved = claude_folders(Some(r"D:\claude".into()));
+		assert_eq!(moved, [usual, PathBuf::from(r"D:\claude\projects")]);
+		assert_eq!(depth_in(Path::new(r"D:\claude\projects\notes\a.jsonl"), &moved[1]), Some(2));
+		// one that is no full path names no folder
+		for odd in ["", "claude", r"\claude"] {
+			let folders = claude_folders(Some(odd.into()));
+			assert!(!may_open(Path::new(r"C:\claude\projects\a.jsonl"), &folders[1], false).unwrap(), "{odd}");
+		}
 	}
 
 	#[test]
