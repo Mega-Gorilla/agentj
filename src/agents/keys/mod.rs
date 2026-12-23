@@ -30,7 +30,7 @@ use openaction::{ActionUuid, Instance, InstanceId, visible_instances};
 
 use self::face::{Faces, Overlay, Scene};
 use self::list::{Drawn, Lists};
-use self::screen::{Presses, Screen};
+use self::screen::{Face, Presses, Screen};
 use super::layout::DevicePage;
 use super::{Placed, Tool, View, prefs};
 use crate::clock::now_ms;
@@ -80,9 +80,8 @@ struct Keys {
 	lanes: HashMap<InstanceId, Option<Tool>>,
 	/// The page of AI sessions each device shows.
 	pages: HashMap<String, usize>,
-	/// The session (`View::id`) each AI Session key shows, as last drawn; none
-	/// for an empty slot, or a key of a screen drawn over the sessions.
-	drawn: HashMap<InstanceId, String>,
+	/// What each AI Session key shows, as last drawn.
+	drawn: HashMap<InstanceId, Face>,
 	screen: Screen,
 	presses: Presses,
 	/// The lists held Desktop Agents keys have opened, by device.
@@ -405,15 +404,15 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 		.collect();
 
 	for (id, device) in &devices {
-		let on_keys = overlay(id) == Overlay::Sessions;
+		let shows = |pick: Option<usize>| match (overlay(id), pick) {
+			(Overlay::Settings, _) => Face::Settings,
+			(Overlay::Detail(i), _) => Face::Detail(sessions[i].0.id.clone()),
+			(Overlay::Sessions, Some(i)) => Face::Session { id: sessions[i].0.id.clone(), placed: sessions[i].1.is_some() },
+			(Overlay::Sessions, None) => Face::Empty,
+		};
 		for ((slot, svg), pick) in device.slots.iter().zip(&faces[id.as_str()].sessions).zip(&device.page.picks) {
 			send(slot, svg.clone()).await;
-			let session = pick.filter(|_| on_keys).map(|i| sessions[i].0.id.clone());
-			let drawn = &mut keys().drawn;
-			match session {
-				Some(session) => drawn.insert(slot.instance_id.clone(), session),
-				None => drawn.remove(&slot.instance_id),
-			};
+			keys().drawn.insert(slot.instance_id.clone(), shows(*pick));
 		}
 	}
 	let close = super::render::close_button("Close");

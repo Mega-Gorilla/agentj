@@ -164,7 +164,7 @@ pub fn next_state(event: &Event) -> Option<State> {
 pub fn in_turn(event: &Event) -> bool {
 	match event.hook {
 		// "idle_prompt" also comes with nothing asked yet
-		Hook::Notification => next_state(event) == Some(State::Input),
+		Hook::Notification => next_state(event) == Some(State::Input) || event.is_permission_reminder(),
 		Hook::SessionStart | Hook::Interrupt => false,
 		_ => next_state(event).is_some(),
 	}

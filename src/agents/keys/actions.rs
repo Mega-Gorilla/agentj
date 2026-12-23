@@ -6,11 +6,11 @@ use openaction::*;
 
 use super::detail::{DetailKey, detail_key};
 use super::list::KeyUp;
-use super::screen::{LONG_PRESS, Release, Screen};
+use super::screen::{Face, LONG_PRESS, Release, Screen};
 use super::{
 	AGENT, AGENT_NEXT, AGENT_PREV, AGENT_REFRESH, AGENTS, SWEPT_SHOWN, TOUR_KEEP, Tour, agent_view, devices, jump_to, keys, lane_of,
 };
-use crate::agents::layout::{option_keys, tour_session, tour_step, tour_stops};
+use crate::agents::layout::{option_keys, page_to_show, tour_session, tour_step, tour_stops};
 use crate::agents::{Placed, Tool, prefs};
 use crate::deck::{appeared, describe, forget, key_action, redraw, redraw_all};
 use crate::desktops;
@@ -32,9 +32,9 @@ fn settings_open() -> bool {
 	keys().screen.settings_open(Instant::now())
 }
 
-/// The session a press is about (`Presses::session_on`), unless it has gone.
-fn pressed<'a>(sessions: &'a [Placed], session: Option<&str>) -> Option<&'a Placed> {
-	sessions.iter().find(|(s, _)| Some(s.id.as_str()) == session)
+/// The session `id` (`View::id`), unless it has gone.
+fn session<'a>(sessions: &'a [Placed], id: &str) -> Option<&'a Placed> {
+	sessions.iter().find(|(s, _)| s.id == id)
 }
 
 /// The tool whose checkbox AI Session key `instance` holds on the settings
@@ -46,14 +46,14 @@ async fn option_on(instance: &Instance) -> Option<Tool> {
 	option_keys(&device.lanes).into_iter().find(|(_, key)| *key == Some(k)).map(|(tool, _)| tool)
 }
 
-/// A press on the detail screen's key `instance`, about `session`.
-async fn press_detail(instance: &Instance, session: &str) {
+/// A press on the detail screen's key `instance`, about session `id`.
+async fn press_detail(instance: &Instance, id: &str) {
 	let snap = desktops::get().snapshot();
 	let sessions = agent_view(&snap);
 	let k = devices(&sessions).await.get(&instance.device_id).and_then(|d| d.key_index(&instance.instance_id));
 	let close = match k.and_then(detail_key) {
 		Some(DetailKey::Jump) => {
-			match sessions.iter().find(|(s, _)| s.id == session) {
+			match session(&sessions, id) {
 				Some((view, Some(desktop))) => {
 					jump_to(view, *desktop);
 					true
@@ -63,7 +63,7 @@ async fn press_detail(instance: &Instance, session: &str) {
 			}
 		}
 		Some(DetailKey::Hide) => {
-			crate::agents::hide(session);
+			crate::agents::hide(id);
 			true
 		}
 		_ => false,
@@ -119,33 +119,33 @@ impl Action for AgentAction {
 			let mut keys = keys();
 			keys.lanes.remove(&instance.instance_id);
 			keys.drawn.remove(&instance.instance_id);
+			keys.presses.session_cancel(&instance.device_id, &instance.instance_id);
 		}
 		forget(instance).await;
 		Ok(())
 	}
 
 	/// Held long enough on a session, the key opens its detail screen
-	/// (without waiting for the release). Not while a screen is open: then
-	/// the keys are that screen's. The press, long or short, is about the
-	/// session the key shows now: the keys may change before it is let go.
+	/// (without waiting for the release); on a screen drawn over the sessions,
+	/// or an empty slot, holding does nothing more. The press, long or short,
+	/// is about what the key shows now: that may change before it is let go.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let (press, session) = {
+		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
+		let press = {
 			let mut keys = keys();
-			let now = Instant::now();
-			if keys.screen.settings_open(now) || keys.screen.detail_on(&instance.device_id, now) {
+			let face = keys.drawn.get(&key).cloned().unwrap_or(Face::Empty);
+			let on_session = matches!(face, Face::Session { .. });
+			let press = keys.presses.session_down(&device, &key, face);
+			if !on_session {
 				return Ok(());
 			}
-			let session = keys.drawn.get(&instance.instance_id).cloned();
-			(keys.presses.session_down(&instance.instance_id, session.clone()), session)
+			press
 		};
-		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
 		tokio::spawn(async move {
 			tokio::time::sleep(LONG_PRESS).await;
-			if !keys().presses.session_held(&key, press) {
-				return;
-			}
+			let Some(Face::Session { id, .. }) = keys().presses.session_held(&device, &key, press) else { return };
 			let sessions = agent_view(&desktops::get().snapshot());
-			let Some((view, _)) = pressed(&sessions, session.as_deref()) else { return };
+			let Some((view, _)) = session(&sessions, &id) else { return };
 			if !open_detail(&device, &view.id) {
 				log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
 				return;
@@ -156,42 +156,43 @@ impl Action for AgentAction {
 		Ok(())
 	}
 
-	/// A short press: go to the desktop the session is on, or if that is not
-	/// known, open its detail screen, which says which session it is; an
-	/// empty slot does nothing. In the settings screen, tick or clear the key's checkbox; in
-	/// the detail screen, do what the key there says.
+	/// A short press: go to the desktop the session is on, or if the key said
+	/// that it is not known, open its detail screen, which says which session
+	/// it is; an empty slot does nothing. In the settings screen, tick or clear
+	/// the key's checkbox; in the detail screen, do what the key there says.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let (session, release) = {
-			let presses = &mut keys().presses;
-			(presses.session_on(&instance.instance_id), presses.session_up(&instance.instance_id))
-		};
-		if release == Release::Long {
-			return Ok(());
-		}
-		if settings_open() {
-			if let Some(tool) = option_on(instance).await {
-				let prefs = prefs::toggle_jump(tool);
-				log::info!("summary key now goes to: Claude {}, Codex {}", prefs.jump_claude, prefs.jump_codex);
-				keys().screen.touch(Instant::now());
-				redraw_all().await;
+		let face = {
+			let mut keys = keys();
+			let Some(face) = keys.presses.session_up(&instance.device_id, &instance.instance_id) else { return Ok(()) };
+			if !keys.screen.still_shows(&instance.device_id, &face, Instant::now()) {
+				return Ok(()); // a screen has opened or closed since it went down
 			}
-			return Ok(());
-		}
-		let detail = keys().screen.detail(Instant::now()).filter(|(device, _)| *device == instance.device_id);
-		if let Some((_, session)) = detail {
-			press_detail(instance, &session).await;
-			return Ok(());
-		}
-		if release == Release::Stray {
-			return Ok(()); // pressed while a screen was open, released after it closed
-		}
-		let sessions = agent_view(&desktops::get().snapshot());
-		let Some((view, desktop)) = pressed(&sessions, session.as_deref()) else { return Ok(()) };
-		if let Some(desktop) = desktop {
-			jump_to(view, *desktop);
-		} else if open_detail(&instance.device_id, &view.id) {
-			log::info!("{:?} {}: desktop unknown, detail screen", view.tool, view.label);
-			redraw_all().await;
+			face
+		};
+		match face {
+			Face::Empty => {}
+			Face::Settings => {
+				if let Some(tool) = option_on(instance).await {
+					let prefs = prefs::toggle_jump(tool);
+					log::info!("summary key now goes to: Claude {}, Codex {}", prefs.jump_claude, prefs.jump_codex);
+					keys().screen.touch(Instant::now());
+					redraw_all().await;
+				}
+			}
+			Face::Detail(id) => press_detail(instance, &id).await,
+			Face::Session { id, placed } => {
+				let sessions = agent_view(&desktops::get().snapshot());
+				match session(&sessions, &id) {
+					Some((view, Some(desktop))) if placed => jump_to(view, *desktop),
+					// "?" when pressed (also if its place is known by now: Jump
+					// is on the detail screen), or its desktop has gone since
+					Some((view, _)) if open_detail(&instance.device_id, &id) => {
+						log::info!("{:?} {}: desktop unknown, detail screen", view.tool, view.label);
+						redraw_all().await;
+					}
+					_ => {}
+				}
+			}
 		}
 		Ok(())
 	}
@@ -349,10 +350,10 @@ impl Action for AgentsSummaryAction {
 			None => log::info!("summary key: stop {} of {}, desktop unknown", at + 1, stops.len()),
 		}
 
-		// Turn the deck to the page that shows that session.
+		// Turn the deck to the page that shows that session, or its desktop.
 		let devices = devices(&sessions).await;
 		if let Some(page) = devices.get(&instance.device_id).map(|d| &d.page)
-			&& let Some(to) = page.page_of[target]
+			&& let Some(to) = page_to_show(target, &sessions, &page.page_of)
 			&& to != page.page
 		{
 			log::info!("AI page {} / {} (following the summary key)", to + 1, page.pages);

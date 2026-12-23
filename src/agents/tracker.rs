@@ -173,17 +173,19 @@ impl Tracker {
 			.filter(|(_, s)| s.visible())
 			.map(|(id, s)| {
 				let (state, since) = s.shown(now, codex_auto_review);
-				let (mut window, mut by_parent) = (s.window, None);
-				let (desktop, placed_by) = if s.desktop.is_some() {
+				let (mut window, mut by_parent, mut titles) = (s.window, None, vec![s.label()]);
+				let (desktop, placed_by) = if s.on_one_of(desktops) {
 					(s.desktop.clone(), s.desktop_from.label())
 				} else if let Some(desktop) = self.namesake_desktop(s) {
 					(Some(desktop), "Claude namesake")
 				} else if let Some(parent) = self.placed_ancestor(s, desktops) {
 					window = parent.window;
 					by_parent = Some(parent.label());
+					// a folder is no title: another session's window may have it
+					titles = s.title().into_iter().chain(parent.title()).collect();
 					(parent.desktop.clone(), "Parent session")
 				} else {
-					(None, Evidence::Unknown.label())
+					(s.desktop.clone(), s.desktop_from.label())
 				};
 				let detail = Detail {
 					folder: s.folder(),
@@ -201,6 +203,7 @@ impl Tracker {
 					since,
 					desktop,
 					by_parent,
+					titles,
 					window,
 					detail,
 				}
@@ -238,8 +241,9 @@ impl Tracker {
 	}
 
 	/// A session started by another one, whose own window has never been
-	/// opened, borrows the place of the one that started it: there it is
-	/// reached from, and most often it is opened there. If that one's desktop
+	/// opened, or was on a desktop that is not among `desktops` any more,
+	/// borrows the place of the one that started it: there it is reached from,
+	/// and most often it is opened there. If that one's desktop
 	/// is not known either, or is not among `desktops` any more, of the one
 	/// that started that, and so on. A guess, so it is not stored: its own
 	/// window, or a prompt, says better.
@@ -248,7 +252,7 @@ impl Tracker {
 		// no more steps than there are sessions: they may name each other
 		for _ in 0..self.sessions.len() {
 			let above = self.sessions.get(&key(s.tool, parent))?;
-			if above.desktop.as_ref().is_some_and(|d| desktops.contains(d)) {
+			if above.on_one_of(desktops) {
 				return Some(above);
 			}
 			parent = above.parent.as_deref()?;
@@ -285,7 +289,10 @@ impl Tracker {
 		let untitled: Vec<&WindowInfo> = windows.iter().filter(|w| w.title == CLAUDE_APP_TITLE && w.desktop.is_some()).collect();
 		let has_window = |s: &Session| s.name.as_deref().is_some_and(|n| windows.iter().any(|w| is_titled(w, n)));
 		let mut unplaced = self.sessions.values_mut().filter(|s| s.tool == Tool::Claude && s.visible() && !has_window(s));
+		// But one that another session started may well have no window yet, and
+		// the window may be of a session not heard of.
 		if let ([window], Some(s), None) = (untitled.as_slice(), unplaced.next(), unplaced.next())
+			&& !s.may_have_no_window()
 			&& s.place(window, Evidence::App)
 		{
 			log::info!("Claude {}: placed by the window titled {CLAUDE_APP_TITLE:?}", s.label());

@@ -83,6 +83,34 @@ impl Screen {
 	}
 }
 
+/// What an AI Session key shows. A press is about what its key showed when it
+/// went down, whatever comes there before it is let go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Face {
+	/// No session.
+	Empty,
+	/// A session (`View::id`). `placed`: on a desktop, known or guessed; not
+	/// when its desktop number is just "?".
+	Session { id: String, placed: bool },
+	/// A key of the settings screen.
+	Settings,
+	/// A key of the detail screen about a session (`View::id`).
+	Detail(String),
+}
+
+impl Screen {
+	/// Whether a key of `device` that showed `face` is still a key of the
+	/// same screen: if not, a press that began there is not one of what is
+	/// there now.
+	pub fn still_shows(&mut self, device: &str, face: &Face, now: Instant) -> bool {
+		match face {
+			Face::Empty | Face::Session { .. } => !self.settings_open(now) && !self.detail_on(device, now),
+			Face::Settings => self.settings_open(now),
+			Face::Detail(id) => self.detail(now).is_some_and(|(on, session)| on == device && session == *id),
+		}
+	}
+}
+
 /// How a key that can be held was let go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Release {
@@ -95,15 +123,48 @@ pub enum Release {
 	Stray,
 }
 
-/// A session key held down.
-#[derive(Clone, Debug, PartialEq)]
-struct Held {
+/// A key held down.
+#[derive(Debug)]
+struct Held<T> {
 	key: String,
-	/// AI Session keys: the session the key showed when it went down.
-	session: Option<String>,
+	/// What the press is about.
+	about: T,
 	press: u64,
 	/// It has turned into a hold.
 	long: bool,
+}
+
+/// The key of one kind held on each device, by device: one device's presses
+/// never end or take over another's. On one device the latest press counts.
+#[derive(Debug)]
+struct HeldKeys<T>(HashMap<String, Held<T>>);
+
+impl<T> Default for HeldKeys<T> {
+	fn default() -> Self {
+		HeldKeys(HashMap::new())
+	}
+}
+
+impl<T> HeldKeys<T> {
+	fn down(&mut self, device: &str, key: &str, about: T, press: u64) {
+		self.0.insert(device.to_owned(), Held { key: key.to_owned(), about, press, long: false });
+	}
+
+	/// `LONG_PRESS` after key `key` of `device` went down as `press`: what the
+	/// press is about, if it is still that press, now a hold.
+	fn hold(&mut self, device: &str, key: &str, press: u64) -> Option<&T> {
+		// not if let go, or another key pressed there, meanwhile
+		let held = self.0.get_mut(device).filter(|h| h.key == key && h.press == press && !h.long)?;
+		held.long = true;
+		Some(&held.about)
+	}
+
+	/// Key `key` of `device` went up, or has gone: its press is over. That of
+	/// another key there is left as it is.
+	fn up(&mut self, device: &str, key: &str) -> Option<Held<T>> {
+		self.0.get(device).filter(|h| h.key == key)?;
+		self.0.remove(device)
+	}
 }
 
 /// The presses of the keys that can be held: the summary key, the session
@@ -113,10 +174,8 @@ struct Held {
 pub struct Presses {
 	count: u64,
 	summary: Option<u64>,
-	session: Option<Held>,
-	/// The Desktop Agents key held on each device, by device: one device's
-	/// presses never end or take over another's.
-	agents: HashMap<String, Held>,
+	sessions: HeldKeys<Face>,
+	agents: HeldKeys<()>,
 }
 
 impl Presses {
@@ -146,75 +205,59 @@ impl Presses {
 		if self.summary.take().is_some() { Release::Short } else { Release::Long }
 	}
 
-	/// Session key `key` went down, showing `session` (`View::id`; `None` for
-	/// an empty slot). Returns the press, for `session_held`.
-	pub fn session_down(&mut self, key: &str, session: Option<String>) -> u64 {
+	/// AI Session key `key` of `device` went down, showing `face`, in place of
+	/// any other press of one there. Returns the press, for `session_held`.
+	pub fn session_down(&mut self, device: &str, key: &str, face: Face) -> u64 {
 		let press = self.next();
-		self.session = Some(Held { key: key.to_owned(), session, press, long: false });
+		self.sessions.down(device, key, face, press);
 		press
 	}
 
-	/// The session that key `key`, held down, showed when it went down: the
-	/// one the press is about, whatever the key shows since.
-	pub fn session_on(&self, key: &str) -> Option<String> {
-		self.session.as_ref().filter(|h| h.key == key)?.session.clone()
+	/// `LONG_PRESS` after AI Session key `key` of `device` went down: what it
+	/// showed then, if it is still that press, now a hold.
+	pub fn session_held(&mut self, device: &str, key: &str, press: u64) -> Option<Face> {
+		self.sessions.hold(device, key, press).cloned()
 	}
 
-	/// `LONG_PRESS` after session key `key` went down: whether it is still
-	/// that press, now a hold.
-	pub fn session_held(&mut self, key: &str, press: u64) -> bool {
-		match &mut self.session {
-			Some(held) if held.key == key && held.press == press && !held.long => {
-				held.long = true;
-				true
-			}
-			_ => false, // let go, or another key pressed, meanwhile
-		}
+	/// AI Session key `key` of `device` went up: what it showed when it went
+	/// down, if that was a press; none at the end of a hold, or of a press
+	/// that no longer counts.
+	pub fn session_up(&mut self, device: &str, key: &str) -> Option<Face> {
+		self.sessions.up(device, key).filter(|h| !h.long).map(|h| h.about)
 	}
 
-	pub fn session_up(&mut self, key: &str) -> Release {
-		match self.session.take().filter(|h| h.key == key) {
-			Some(Held { long: true, .. }) => Release::Long,
-			Some(_) => Release::Short,
-			None => Release::Stray,
-		}
+	/// AI Session key `key` left `device`, with its profile: a press of it
+	/// there comes to nothing.
+	pub fn session_cancel(&mut self, device: &str, key: &str) {
+		self.sessions.up(device, key);
 	}
 
 	/// Desktop Agents key `key` of `device` went down, in place of any other
 	/// press of one there. Returns the press, for `agents_held`.
 	pub fn agents_down(&mut self, device: &str, key: &str) -> u64 {
 		let press = self.next();
-		self.agents.insert(device.to_owned(), Held { key: key.to_owned(), session: None, press, long: false });
+		self.agents.down(device, key, (), press);
 		press
 	}
 
 	/// `LONG_PRESS` after Desktop Agents key `key` of `device` went down:
 	/// whether it is still that press, now a hold.
 	pub fn agents_held(&mut self, device: &str, key: &str, press: u64) -> bool {
-		match self.agents.get_mut(device) {
-			Some(held) if held.key == key && held.press == press && !held.long => {
-				held.long = true;
-				true
-			}
-			_ => false, // let go, or another key pressed there, meanwhile
-		}
+		self.agents.hold(device, key, press).is_some()
 	}
 
 	/// The profile left `device`: a press of a Desktop Agents key there turns
 	/// into no hold.
 	pub fn agents_cancel(&mut self, device: &str) {
-		self.agents.remove(device);
+		self.agents.0.remove(device);
 	}
 
-	/// Desktop Agents key `key` of `device` went up. The press of another key
-	/// there is left as it is.
+	/// Desktop Agents key `key` of `device` went up.
 	pub fn agents_up(&mut self, device: &str, key: &str) -> Release {
-		if self.agents.get(device).is_none_or(|h| h.key != key) {
-			return Release::Stray;
-		}
-		match self.agents.remove(device) {
+		match self.agents.up(device, key) {
 			Some(Held { long: true, .. }) => Release::Long,
-			_ => Release::Short,
+			Some(_) => Release::Short,
+			None => Release::Stray,
 		}
 	}
 }
@@ -222,6 +265,11 @@ impl Presses {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A key showing session `id`, on a desktop.
+	fn on(id: &str) -> Face {
+		Face::Session { id: id.to_owned(), placed: true }
+	}
 
 	#[test]
 	fn a_screen_closes_after_a_while_without_a_press() {
@@ -252,12 +300,12 @@ mod tests {
 		// a hold on A, while keys of B and an AI Session key come and go
 		let a = presses.agents_down("A", "k");
 		let b = presses.agents_down("B", "k");
-		presses.session_down("s", None);
+		presses.session_down("A", "s", Face::Empty);
 		assert_eq!(presses.agents_up("B", "k"), Release::Short);
 		assert!(presses.agents_held("A", "k", a));
 		assert!(!presses.agents_held("B", "k", b));
 		assert_eq!(presses.agents_up("A", "k"), Release::Long);
-		assert_eq!(presses.session_up("s"), Release::Short);
+		assert_eq!(presses.session_up("A", "s"), Some(Face::Empty));
 		// another key of A pressed meanwhile: the first is no hold, and its
 		// release leaves the second's press alone
 		let first = presses.agents_down("A", "k");
@@ -282,17 +330,17 @@ mod tests {
 		let mut presses = Presses::default();
 		let mut screen = Screen::Keys;
 		let summary = presses.summary_down();
-		let session = presses.session_down("k1", None);
+		let session = presses.session_down("A", "k1", on("s"));
 		// the summary key's timer runs out first
 		assert!(presses.summary_held(summary));
 		screen.open_settings(start + LONG_PRESS);
 		// then the session key's: it is still held, but settings stay open
-		assert!(presses.session_held("k1", session));
+		assert_eq!(presses.session_held("A", "k1", session), Some(on("s")));
 		assert!(!screen.open_detail("A", "s", start + LONG_PRESS + Duration::from_millis(100)));
 		assert!(screen.settings_open(start + LONG_PRESS + Duration::from_millis(100)));
 		// both let go: neither release is a press
 		assert_eq!(presses.summary_up(), Release::Long);
-		assert_eq!(presses.session_up("k1"), Release::Long);
+		assert_eq!(presses.session_up("A", "k1"), None);
 
 		// the other way round, settings take over from the detail screen
 		let mut screen = Screen::Keys;
@@ -324,32 +372,59 @@ mod tests {
 	#[test]
 	fn a_session_key_hold_is_that_key_and_that_press_only() {
 		let mut presses = Presses::default();
-		let press = presses.session_down("k1", None);
-		assert!(!presses.session_held("k2", press));
-		assert!(presses.session_held("k1", press));
-		assert!(!presses.session_held("k1", press)); // once
-		assert_eq!(presses.session_up("k1"), Release::Long);
+		let press = presses.session_down("A", "k1", on("a"));
+		assert_eq!(presses.session_held("A", "k2", press), None);
+		assert_eq!(presses.session_held("B", "k1", press), None);
+		assert_eq!(presses.session_held("A", "k1", press), Some(on("a")));
+		assert_eq!(presses.session_held("A", "k1", press), None); // once
+		assert_eq!(presses.session_up("A", "k1"), None); // the end of a hold
 
-		let press = presses.session_down("k1", None);
-		presses.session_down("k2", None); // another key went down meanwhile
-		assert!(!presses.session_held("k1", press));
-		assert_eq!(presses.session_up("k1"), Release::Stray);
-		assert_eq!(presses.session_up("k2"), Release::Stray); // the release of k1 ended it
-
-		presses.session_down("k3", None);
-		assert_eq!(presses.session_up("k3"), Release::Short);
-		assert_eq!(presses.session_up("k3"), Release::Stray);
+		// another key went down meanwhile: only that one's press counts
+		let press = presses.session_down("A", "k1", on("a"));
+		presses.session_down("A", "k2", on("b"));
+		assert_eq!(presses.session_held("A", "k1", press), None);
+		assert_eq!(presses.session_up("A", "k1"), None);
+		assert_eq!(presses.session_up("A", "k2"), Some(on("b")));
+		assert_eq!(presses.session_up("A", "k2"), None);
 	}
 
 	#[test]
-	fn a_press_is_about_the_session_its_key_showed_when_it_went_down() {
+	fn a_press_is_about_what_its_key_showed_when_it_went_down() {
+		let now = Instant::now();
+		let (mut presses, mut screen) = (Presses::default(), Screen::default());
+		// a key of the sessions held down, while a press of another opens the
+		// detail screen: let go, it is not a press of the key there now
+		presses.session_down("A", "hide", on("a"));
+		let lost = Face::Session { id: "b".to_owned(), placed: false };
+		presses.session_down("A", "k", lost.clone());
+		assert_eq!(presses.session_up("A", "k"), Some(lost));
+		assert!(screen.open_detail("A", "b", now));
+		assert_eq!(presses.session_up("A", "hide"), None);
+		// nor when it is the latest press, and something else opened the screen
+		assert!(!screen.still_shows("A", &on("a"), now) && !screen.still_shows("A", &Face::Empty, now));
+		assert!(screen.still_shows("B", &on("a"), now)); // the other device's keys are as they were
+		// a key of the detail screen is one while that screen is there
+		let detail = Face::Detail("b".to_owned());
+		assert!(screen.still_shows("A", &detail, now) && !screen.still_shows("B", &detail, now));
+		assert!(!screen.still_shows("A", &Face::Detail("a".to_owned()), now));
+		assert!(!screen.still_shows("A", &detail, now + IDLE * 2));
+		// and one of the settings screen while that is
+		assert!(!screen.still_shows("A", &Face::Settings, now));
+		screen.open_settings(now);
+		assert!(screen.still_shows("A", &Face::Settings, now) && !screen.still_shows("B", &on("a"), now));
+	}
+
+	#[test]
+	fn a_press_of_a_key_that_leaves_with_its_profile_comes_to_nothing() {
 		let mut presses = Presses::default();
-		presses.session_down("k1", Some("a".to_owned()));
-		assert_eq!((presses.session_on("k1").as_deref(), presses.session_on("k2")), (Some("a"), None));
-		// an empty slot, whatever comes to it while it is held
-		presses.session_down("k1", None);
-		assert_eq!(presses.session_on("k1"), None);
-		presses.session_up("k1");
-		assert_eq!(presses.session_on("k1"), None);
+		let press = presses.session_down("A", "k1", on("a"));
+		presses.session_cancel("A", "k2"); // another key leaves
+		presses.session_cancel("B", "k1");
+		presses.session_cancel("A", "k1");
+		assert_eq!(presses.session_held("A", "k1", press), None);
+		assert_eq!(presses.session_up("A", "k1"), None);
+		let press = presses.session_down("A", "k1", on("a"));
+		presses.session_cancel("A", "k2");
+		assert_eq!(presses.session_held("A", "k1", press), Some(on("a")));
 	}
 }

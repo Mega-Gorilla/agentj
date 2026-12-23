@@ -166,6 +166,14 @@ pub fn tour_step<S: PartialEq>(last: Option<(&[S], usize)>, stops: &[S]) -> usiz
 	}
 }
 
+/// The page of AI Session keys to turn to for session `target`, an index into
+/// `sessions`: its own, or when no key can show it (none is for its tool), that
+/// of another session on its desktop. `page_of` is the page of each (see `Pages`).
+pub fn page_to_show(target: usize, sessions: &[Placed], page_of: &[Option<usize>]) -> Option<usize> {
+	let same_desktop = || sessions.iter().zip(page_of).find_map(|((_, on), page)| if *on == sessions[target].1 { *page } else { None });
+	page_of[target].or_else(same_desktop)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -235,6 +243,7 @@ mod tests {
 			since,
 			desktop: None,
 			by_parent: None,
+			titles: Vec::new(),
 			window: None,
 			detail: Default::default(),
 		}
@@ -265,7 +274,9 @@ mod tests {
 		let sessions = [(view(Done, 1), Some(0)), (view(Done, 1), Some(1)), (view(Done, 1), Some(2)), (view(Permission, 1), Some(5))];
 		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
 		let pages = paginate(&LANES3, &placed);
-		let page = |sessions: &[Placed], pages: &Pages, stop| pages.page_of[tour_session(sessions, Prefs::default(), stop).unwrap()];
+		let page = |sessions: &[Placed], pages: &Pages, stop| {
+			page_to_show(tour_session(sessions, Prefs::default(), stop).unwrap(), sessions, &pages.page_of)
+		};
 		assert_eq!(page(&sessions, &pages, Some(5)), Some(1));
 		assert_eq!(page(&sessions, &pages, Some(1)), Some(0));
 
@@ -278,6 +289,21 @@ mod tests {
 			assert_eq!(tour_stops(&sessions, Prefs::default()), [on]);
 			assert_eq!(page(&sessions, &paginate(&LANES3, &placed), on), Some(1), "{on:?}");
 		}
+	}
+
+	#[test]
+	fn summary_key_turns_the_deck_to_the_desktop_of_a_session_no_key_can_show() {
+		use State::*;
+		// every key is for Claude; the Codex session waits beside a Claude one
+		let codex = |state| View { tool: Codex, ..view(state, 1) };
+		let sessions =
+			[(view(Working, 1), Some(0)), (view(Working, 1), Some(1)), (codex(Permission), Some(1)), (codex(Permission), Some(2))];
+		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
+		let page_of = paginate(&[Some(Claude)], &placed).page_of;
+		assert_eq!(page_of, [Some(0), Some(1), None, None]);
+		assert_eq!(page_to_show(2, &sessions, &page_of), Some(1));
+		// nobody there that a key can show: the page stays
+		assert_eq!(page_to_show(3, &sessions, &page_of), None);
 	}
 
 	#[test]

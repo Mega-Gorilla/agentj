@@ -228,10 +228,24 @@ impl Session {
 
 	/// Its name, or failing that its folder.
 	pub fn label(&self) -> String {
-		if let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) {
-			return name.trim().to_owned();
-		}
-		self.folder().unwrap_or_else(|| "(no name)".to_owned())
+		self.title().or_else(|| self.folder()).unwrap_or_else(|| "(no name)".to_owned())
+	}
+
+	/// Its name, as its window is titled; not a stand-in for one.
+	pub fn title(&self) -> Option<String> {
+		self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)
+	}
+
+	/// Whether its recorded desktop is one of `desktops` (GUIDs).
+	pub fn on_one_of(&self, desktops: &[String]) -> bool {
+		self.desktop.as_ref().is_some_and(|d| desktops.contains(d))
+	}
+
+	/// Another session started it, or its transcript has not been read yet and
+	/// may say so, and nothing has shown a window of its own so far.
+	pub fn may_have_no_window(&self) -> bool {
+		let unread = self.transcript.is_some() && self.title_offset == 0;
+		self.desktop.is_none() && (self.parent.is_some() || unread)
 	}
 
 	/// The last part of its working folder.

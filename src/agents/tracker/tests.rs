@@ -836,12 +836,16 @@ fn the_nearest_one_above_with_a_place_counts() {
 #[test]
 fn a_place_on_a_desktop_that_is_gone_is_passed_over() {
 	let mut t = tracker(vec![named(Tool::Claude, "g", "grand", Some("D1")), child("p", "g", Some("gone")), child("c", "p", None)]);
-	let view = shown(&t, "c");
-	assert_eq!((view.desktop.as_deref(), view.by_parent.as_deref()), (Some("D1"), Some("grand")));
+	for id in ["c", "p"] {
+		let view = shown(&t, id); // "p": its own recorded desktop is the one gone
+		assert_eq!((view.desktop.as_deref(), view.by_parent.as_deref()), (Some("D1"), Some("grand")), "{id}");
+	}
+	// what is recorded stays: should that desktop be there after all, it counts
+	assert_eq!(t.sessions[&key(Tool::Claude, "p")].desktop.as_deref(), Some("gone"));
 	// and with none above that is still there, it is not known
 	t.sessions.get_mut(&key(Tool::Claude, "g")).unwrap().desktop = Some("gone too".to_owned());
-	let view = shown(&t, "c");
-	assert_eq!((view.desktop, view.by_parent), (None, None));
+	assert_eq!((shown(&t, "c").desktop, shown(&t, "c").by_parent), (None, None));
+	assert_eq!(shown(&t, "p").by_parent, None);
 }
 
 #[test]
@@ -860,6 +864,43 @@ fn with_no_place_above_the_desktop_stays_unknown() {
 		let view = shown(&t, id);
 		assert_eq!((view.desktop, view.by_parent, view.detail.placed_by), (None, None, "Unknown"), "{id}");
 	}
+}
+
+#[test]
+fn an_untitled_window_is_not_taken_for_that_of_a_session_another_one_started() {
+	let windows = [window("parent", "D1"), window(CLAUDE_APP_TITLE, "D2")];
+	let parent = || named(Tool::Claude, "p", "parent", Some("D1"));
+	let started = Session { transcript: Some("c.jsonl".to_owned()), prompted: true, ..Session::new(Tool::Claude, "c", 0) };
+	let id = key(Tool::Claude, "c");
+	let read = |parent: Option<&str>| ClaudeRead { title: None, parent: parent.map(str::to_owned), read_to: 10, whole: true };
+
+	// not while its transcript, which may name a parent, has not been read
+	let mut t = tracker(vec![parent(), started.clone()]);
+	assert!(!t.place_by_windows(&windows));
+	t.claude_read(&id, "c.jsonl", read(Some("p")), 1);
+	assert!(!t.place_by_windows(&windows));
+	assert_eq!(t.sessions[&id].desktop, None);
+	assert_eq!(shown(&t, "c").by_parent.as_deref(), Some("parent"));
+
+	// nobody started it: the window is its own
+	let mut t = tracker(vec![parent(), started]);
+	t.claude_read(&id, "c.jsonl", read(None), 1);
+	assert!(t.place_by_windows(&windows));
+	assert_eq!(t.sessions[&id].desktop.as_deref(), Some("D2"));
+}
+
+#[test]
+fn only_a_name_says_what_the_window_of_a_guessed_place_is_titled() {
+	let folder = |s: Session| Session { cwd: Some("C:/work/proj".to_owned()), ..s };
+	let mut nameless = folder(child("c", "p", None));
+	nameless.name = None;
+	nameless.prompted = true;
+	let mut t = tracker(vec![folder(named(Tool::Claude, "p", "parent", Some("D1"))), nameless]);
+	let view = shown(&t, "c");
+	assert_eq!((view.label.as_str(), view.titles), ("proj", vec!["parent".to_owned()]));
+	t.sessions.get_mut(&key(Tool::Claude, "c")).unwrap().name = Some("child".to_owned());
+	assert_eq!(shown(&t, "c").titles, ["child", "parent"]);
+	assert_eq!(shown(&t, "p").titles, ["parent"]);
 }
 
 #[test]
@@ -896,6 +937,11 @@ fn a_session_first_heard_of_in_the_middle_of_a_turn_is_shown() {
 	assert_eq!((view.state, view.desktop), (State::Permission, None));
 	feed(&mut t, Tool::Claude, false, vec![ev("Stop", 20)]);
 	assert_eq!(views(&t, 21, false)[0].state, State::Done);
+	// the first of it may be the reminder that it waits for an approval
+	let mut t = Tracker::default();
+	let reminder = Event { notification_type: Some("permission_prompt".to_owned()), ..ev("Notification", 10) };
+	feed(&mut t, Tool::Claude, false, vec![reminder]);
+	assert_eq!(views(&t, 11, false)[0].state, State::Permission);
 	// one only started, or idle since, has nothing to show
 	let mut t = Tracker::default();
 	let idle = Event { notification_type: Some("idle_prompt".to_owned()), ..ev("Notification", 20) };

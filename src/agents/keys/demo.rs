@@ -45,6 +45,7 @@ fn sample(id: usize, (tool, label, state, desktop, age): (Tool, &str, State, usi
 		since,
 		desktop: Some(desktop),
 		by_parent: None,
+		titles: Vec::new(),
 		window: None,
 		detail,
 	})

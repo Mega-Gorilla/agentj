@@ -187,14 +187,18 @@ impl Store {
 	}
 }
 
-/// What was saved, as it should be now: sessions too old to keep go, and
-/// files from before approvals were tracked per call kept them in `state`.
+/// What was saved, as it should be now: sessions too old to keep go; files
+/// from before approvals were tracked per call kept them in `state`; and those
+/// from before a turn going on counted as a prompt (`event::in_turn`) did not
+/// say so of a session whose prompt was missed.
 fn migrate(mut sessions: HashMap<String, Session>, now: u64) -> HashMap<String, Session> {
 	sessions.retain(|_, s| !s.forgotten(now));
 	for s in sessions.values_mut() {
 		if matches!(s.state, State::Permission | State::Reviewing) {
 			s.state = State::Working;
 		}
+		let in_turn = matches!(s.state, State::Working | State::Background | State::Input | State::Error);
+		s.prompted |= in_turn || !s.asks.is_empty();
 	}
 	sessions
 }
@@ -213,6 +217,22 @@ mod tests {
 		let s = &sessions["Claude:s"];
 		assert_eq!((s.name.as_deref(), s.desktop.as_deref(), s.state), (Some("alpha"), Some("D1"), State::Working));
 		assert!(s.asks.is_empty() && s.window.is_none() && s.ended.is_none());
+	}
+
+	#[test]
+	fn a_session_saved_in_the_middle_of_a_turn_is_shown() {
+		// by an older version: no name, and its prompt was missed
+		let load = |state: &str, asks: &str| {
+			let file = format!(
+				r#"{{"Claude:s":{{"tool":"Claude","id":"s","name":null,"cwd":null,"transcript":null,"state":"{state}",
+				"since":5,"last":5,"desktop":null,"prompted":false,"asks":[{asks}]}}}}"#
+			);
+			migrate(serde_json::from_str(&file).unwrap(), 10)["Claude:s"].visible()
+		};
+		assert!(load("Idle", r#"{"call":0,"at":5}"#)); // waiting for an approval
+		assert!(load("Working", ""));
+		assert!(!load("Idle", "")); // only started
+		assert!(!load("Done", "")); // or, as far as is known, idle since
 	}
 
 	#[test]
