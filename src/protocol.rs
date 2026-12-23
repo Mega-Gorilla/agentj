@@ -34,6 +34,7 @@ pub const FORWARDED: &[&str] = &[
 	"agent_id",
 	"agent_type",
 	"tool_use_id",
+	"tool_name",
 ];
 
 /// The path agentj-hook posts to for the agent named on its command line.
@@ -128,7 +129,7 @@ mod tests {
 			42,
 		);
 		let keys: Vec<&str> = sent.keys().map(String::as_str).collect();
-		assert_eq!(keys, ["hook_event_name", "session_id", "tool_use_id", "ts", "call"]);
+		assert_eq!(keys, ["hook_event_name", "session_id", "tool_use_id", "tool_name", "ts", "call"]);
 		assert_eq!(sent["ts"], 42);
 		assert!(!serde_json::to_string(&sent).unwrap().contains("secret"));
 	}

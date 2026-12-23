@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::event::{Event, Hook, next_state};
 use super::model::{Detail, State, Tool, View};
-use super::names::ClaudeRead;
+use super::names::{ClaudeRead, Reviewer};
 use super::session::{Evidence, Session};
 use super::windows::{CLAUDE_APP_TITLE, is_titled, typed_from};
 use crate::win::window::WindowInfo;
@@ -110,6 +110,9 @@ impl Tracker {
 			session.cwd = Some(cwd);
 		}
 		if let Some(path) = event.transcript_path.take() {
+			if session.transcript.as_ref() != Some(&path) {
+				session.read_to = 0; // another file: how far the old one was read says nothing
+			}
 			session.transcript = Some(path);
 		}
 		if let Some(title) = event.session_title.take().filter(|t| !t.trim().is_empty()) {
@@ -168,7 +171,7 @@ impl Tracker {
 					folder: s.folder(),
 					placed_by,
 					background: if state == State::Background { s.background.clone() } else { Vec::new() },
-					asks: s.asks.len(),
+					asks: s.waiting(now, codex_auto_review),
 					last: s.last,
 				};
 				View {
@@ -332,12 +335,13 @@ impl Tracker {
 
 	// ---- names, read from disk by `names`
 
-	/// Sessions whose name is due to be read again, and with it, for Codex,
-	/// who reviews its approval requests.
+	/// Sessions whose name, or for Codex who reviews its approval requests, is
+	/// due to be read again. The two go by times of their own: all Codex names
+	/// are read at once, but only the transcripts that are due.
 	pub fn names_due(&self, now: u64) -> NamesDue {
-		let due = |s: &Session| s.ended.is_none() && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
-		let transcripts = |tool: Tool| {
-			let of_tool = self.sessions.iter().filter(move |(_, s)| s.tool == tool && due(s));
+		let due = |s: &Session, checked: u64| s.ended.is_none() && now.saturating_sub(checked) >= NAME_REFRESH_MS;
+		let transcripts = |tool: Tool, checked: fn(&Session) -> u64| {
+			let of_tool = self.sessions.iter().filter(move |(_, s)| s.tool == tool && due(s, checked(s)));
 			of_tool
 				.filter_map(|(k, s)| {
 					Some(TranscriptDue { key: k.clone(), id: s.id.clone(), path: s.transcript.clone()?, offset: s.read_to })
@@ -345,16 +349,17 @@ impl Tracker {
 				.collect()
 		};
 		NamesDue {
-			claude: transcripts(Tool::Claude),
-			codex: self.sessions.values().any(|s| s.tool == Tool::Codex && due(s)),
-			codex_threads: transcripts(Tool::Codex),
+			claude: transcripts(Tool::Claude, |s| s.name_checked),
+			codex: self.sessions.values().any(|s| s.tool == Tool::Codex && due(s, s.name_checked)),
+			codex_threads: transcripts(Tool::Codex, |s| s.reviewer_checked),
 		}
 	}
 
-	/// Read every name again at the next chance (the refresh key).
+	/// Read all of that again at the next chance (the refresh key).
 	pub fn names_due_now(&mut self) {
 		for s in self.sessions.values_mut() {
 			s.name_checked = 0;
+			s.reviewer_checked = 0;
 		}
 	}
 
@@ -377,18 +382,25 @@ impl Tracker {
 		any
 	}
 
-	/// What was read from a Codex thread's transcript: whether approval
-	/// requests go to the automatic reviewer, if it says, and how far it has
-	/// been read. Returns whether that changed.
-	pub fn codex_reviewer_read(&mut self, key: &str, auto_review: Option<bool>, offset: u64) -> bool {
+	/// What was read from a Codex thread's transcript: who reviews its approval
+	/// requests (`None` = nothing new), and how far it has been read. Returns
+	/// whether that changed.
+	pub fn codex_reviewer_read(&mut self, key: &str, reviewer: Option<Reviewer>, offset: u64, now: u64) -> bool {
 		let Some(s) = self.sessions.get_mut(key) else { return false };
+		s.reviewer_checked = now;
 		s.read_to = offset;
-		if auto_review.is_some() && auto_review != s.auto_review {
-			s.auto_review = auto_review;
-			log::info!("Codex {}: automatic review: {}", s.label(), auto_review == Some(true));
-			return true;
+		let auto_review = match reviewer {
+			None => return false,
+			Some(Reviewer::Auto) => Some(true),
+			Some(Reviewer::User) => Some(false),
+			Some(Reviewer::Unknown) => None,
+		};
+		if auto_review == s.auto_review {
+			return false;
 		}
-		false
+		s.auto_review = auto_review;
+		log::info!("Codex {}: approval requests go to: {reviewer:?}", s.label());
+		true
 	}
 
 	/// The Codex thread names, by thread id. The automatic reviewer's threads
@@ -416,6 +428,7 @@ fn place_by_prompt(session: &mut Session, event: &Event, recent: &[WindowInfo], 
 	let tool = session.tool;
 	session.prompted = true;
 	session.name_checked = 0; // a first prompt is when names usually appear
+	session.reviewer_checked = 0; // and a turn says who reviews
 	// In Background, the prompt is most likely Claude Code waking the
 	// session up when its background work is done: nobody typed it.
 	let busy = matches!(session.state, State::Working | State::Input | State::Background) || !session.asks.is_empty();

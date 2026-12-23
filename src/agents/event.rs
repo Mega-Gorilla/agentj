@@ -87,6 +87,8 @@ pub struct Event {
 	pub agent_id: Option<String>,
 	pub agent_type: Option<String>,
 	pub tool_use_id: Option<String>,
+	/// None from hook commands installed before this was passed on.
+	pub tool_name: Option<String>,
 	/// SessionStart: why the session started (startup, resume, compact...).
 	pub source: Option<String>,
 	/// Hash of the tool call's input, added by agentj-hook.
@@ -116,6 +118,14 @@ impl Event {
 		self.background_tasks.as_ref().is_some_and(|tasks| !tasks.is_empty())
 	}
 
+	/// Codex: whether this approval request goes to whoever reviews the
+	/// thread's. The config file can name another reviewer for the tools of an
+	/// app, and nothing in the hook tells those from other tools, so only
+	/// commands and file edits are sure.
+	pub fn goes_to_threads_reviewer(&self) -> bool {
+		matches!(self.tool_name.as_deref(), Some("Bash" | "apply_patch"))
+	}
+
 	/// Claude Code's reminder, about 6 s into an unanswered approval prompt.
 	pub fn is_permission_reminder(&self) -> bool {
 		self.hook == Hook::Notification && self.notification_type.as_deref() == Some("permission_prompt")
@@ -126,9 +136,13 @@ impl Event {
 pub fn next_state(event: &Event) -> Option<State> {
 	match event.hook {
 		Hook::SessionStart | Hook::Interrupt => Some(State::Idle),
-		Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse | Hook::PostToolUseFailure | Hook::PostToolBatch => {
-			Some(State::Working)
-		}
+		// A request says so too: the events before it may have been missed.
+		Hook::UserPromptSubmit
+		| Hook::PreToolUse
+		| Hook::PermissionRequest
+		| Hook::PostToolUse
+		| Hook::PostToolUseFailure
+		| Hook::PostToolBatch => Some(State::Working),
 		// agent_needs_input is left out: it also carries auto-mode classifier
 		// notices that need nobody.
 		Hook::Notification => match event.notification_type.as_deref() {
@@ -139,7 +153,7 @@ pub fn next_state(event: &Event) -> Option<State> {
 		Hook::Stop if event.waits_on_background() => Some(State::Background),
 		Hook::Stop => Some(State::Done),
 		Hook::StopFailure => Some(State::Error),
-		Hook::PermissionRequest | Hook::SessionEnd | Hook::Other => None,
+		Hook::SessionEnd | Hook::Other => None,
 	}
 }
 

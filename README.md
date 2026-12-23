@@ -173,8 +173,8 @@ for the Claude desktop app, from the window titled with the session's name.
 ## Privacy
 
 The hooks send events only to AgentJ on this computer (`127.0.0.1:47811`). They do not pass on prompts, answers or
-tool input; to tell tool calls apart, they send a hash of the tool input instead. AgentJ reads session names from the
-agents' own files on this computer and sends nothing over the network.
+tool input; to tell tool calls apart, they send the tool's name and a hash of its input instead. AgentJ reads session
+names from the agents' own files on this computer and sends nothing over the network.
 
 ## Build from source
 

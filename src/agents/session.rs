@@ -13,10 +13,10 @@ pub(super) const STALE_MS: u64 = 15 * 60 * 1000;
 /// Sessions with no event for this long are dropped.
 const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
 /// An automatic review takes seconds. A request open for longer than this has
-/// been reviewed, if the thread is known to use the automatic reviewer
-/// (`Session::auto_review`): no event says so, but its call is running. If only
-/// the config file says so, it is shown as waiting for the user after all: the
-/// thread may not be using the reviewer the file names.
+/// been reviewed, if it is known to go to the automatic reviewer: no event says
+/// so, but its call is running. If only the config file says so, it is shown as
+/// waiting for the user after all: the thread, or the app whose tool it is, may
+/// not be using the reviewer the file names (`Session::ask_state`).
 pub(super) const REVIEW_OVERDUE_MS: u64 = 2 * 60 * 1000;
 /// Codex runs the calls of one batch at once, so they start and make their
 /// approval requests within moments of each other; the next batch only starts
@@ -64,6 +64,10 @@ pub struct Ask {
 	/// Hash of the tool call it is for; 0 = unknown.
 	pub call: u64,
 	pub at: u64,
+	/// Codex: known to go to whoever reviews the thread's requests
+	/// (`Event::goes_to_threads_reviewer`).
+	#[serde(default)]
+	pub threads: bool,
 }
 
 /// A tool call that has started and not finished.
@@ -144,6 +148,9 @@ pub struct Session {
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
+	/// Codex: when `auto_review` was last read from its transcript.
+	#[serde(skip)]
+	pub reviewer_checked: u64,
 	/// How far the transcript has been read (see `names`): 0 = not yet.
 	#[serde(skip)]
 	pub read_to: u64,
@@ -174,6 +181,7 @@ impl Session {
 			background: Vec::new(),
 			ended: None,
 			name_checked: 0,
+			reviewer_checked: 0,
 			read_to: 0,
 			auto_review: None,
 		}
@@ -231,21 +239,41 @@ impl Session {
 		self.ended.is_none() && !self.hidden && (self.name.is_some() || self.prompted)
 	}
 
-	/// The state to show and when it began. An open approval request wins
-	/// over whatever else the session is doing, unless the automatic reviewer
-	/// has had time to answer it (`REVIEW_OVERDUE_MS`). `codex_auto_review` is
-	/// what the config file says, for a thread that is not known to differ.
-	pub fn shown(&self, now: u64, codex_auto_review: bool) -> (State, u64) {
-		let asked = || self.asks.iter().map(|a| a.at);
-		let (Some(first), Some(latest)) = (asked().min(), asked().max()) else { return (self.state, self.since) };
-		let in_review = |at: u64| now.saturating_sub(at) < REVIEW_OVERDUE_MS;
+	/// What an open approval request is waiting for: the user (`Permission`),
+	/// the automatic reviewer (`Reviewing`), or nobody any more, its call being
+	/// at work (`Working`, see `REVIEW_OVERDUE_MS`). `codex_auto_review` is what
+	/// the config file says, for a request not known to differ.
+	fn ask_state(&self, ask: &Ask, now: u64, codex_auto_review: bool) -> State {
+		let in_review = now.saturating_sub(ask.at) < REVIEW_OVERDUE_MS;
 		match self.auto_review {
-			_ if self.tool != Tool::Codex => (State::Permission, first),
-			Some(true) if in_review(latest) => (State::Reviewing, latest),
-			Some(true) => (self.state, self.since),
-			None if codex_auto_review && in_review(first) => (State::Reviewing, first),
-			Some(false) | None => (State::Permission, first),
+			_ if self.tool != Tool::Codex => State::Permission,
+			Some(false) => State::Permission,
+			Some(true) if ask.threads && in_review => State::Reviewing,
+			Some(true) if ask.threads => State::Working,
+			_ if codex_auto_review && in_review => State::Reviewing,
+			_ => State::Permission,
 		}
+	}
+
+	/// The open approval requests that are not answered yet, as far as we know:
+	/// what each is waiting for, and since when.
+	fn unanswered(&self, now: u64, codex_auto_review: bool) -> impl Iterator<Item = (State, u64)> {
+		let asks = self.asks.iter().map(move |a| (self.ask_state(a, now, codex_auto_review), a.at));
+		asks.filter(|(state, _)| *state != State::Working)
+	}
+
+	/// How many approval requests are not answered yet.
+	pub fn waiting(&self, now: u64, codex_auto_review: bool) -> usize {
+		self.unanswered(now, codex_auto_review).count()
+	}
+
+	/// The state to show and when it began. An approval request not answered
+	/// yet wins over whatever else the session is doing, and one waiting for
+	/// the user over one in review.
+	pub fn shown(&self, now: u64, codex_auto_review: bool) -> (State, u64) {
+		let first = |state| self.unanswered(now, codex_auto_review).filter(|(s, _)| *s == state).map(|(_, at)| at).min();
+		let asked = [State::Permission, State::Reviewing].into_iter().find_map(|state| Some((state, first(state)?)));
+		asked.unwrap_or((self.state, self.since))
 	}
 
 	/// Everything up to `ts` is over: no request or call from before then is
@@ -319,14 +347,14 @@ impl Session {
 					Some(i) => {
 						self.finished.remove(i);
 					}
-					None => self.asks.push(Ask { call, at: ts }),
+					None => self.asks.push(Ask { call, at: ts, threads: event.goes_to_threads_reviewer() }),
 				}
 			}
 			// Stands in for a request that did not arrive. Not known which
 			// call it is for, so only the end of the batch settles it.
 			Hook::Notification if event.is_permission_reminder() => {
 				if self.asks.is_empty() && ts > self.settled {
-					self.asks.push(Ask { call: 0, at: ts });
+					self.asks.push(Ask { call: 0, at: ts, threads: false });
 				}
 			}
 			hook if hook.settles() => self.settle(ts),

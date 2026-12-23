@@ -12,8 +12,8 @@
 //! open until that call finishes or the turn ends, whatever other calls do
 //! meanwhile. Neither agent reports "approved". With Codex automatic review
 //! the request goes to a reviewer, not the user, and nothing in the hook says
-//! which, so the config file decides how it is shown (see
-//! [`State::Reviewing`]).
+//! which: the thread's transcript does, and failing that the config file (see
+//! `Session::ask_state`).
 //!
 //! Names come from the agents' own files (`names`), and the virtual desktop
 //! from either the Claude window whose title is the session name, or the
@@ -226,11 +226,8 @@ pub async fn maintain() {
 	let found = tokio::task::spawn_blocking(move || {
 		let transcripts: Vec<_> =
 			due.claude.into_iter().map(|d| (d.key, names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset))).collect();
-		let reviewers: Vec<_> = due
-			.codex_threads
-			.into_iter()
-			.map(|d| (d.key, names::codex_thread_auto_review(std::path::Path::new(&d.path), d.offset)))
-			.collect();
+		let reviewers: Vec<_> =
+			due.codex_threads.into_iter().map(|d| (d.key, names::codex_reviewer(std::path::Path::new(&d.path), d.offset))).collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
 		(transcripts, reviewers, codex, windows::app_windows(Tool::Claude))
 	})
@@ -243,8 +240,8 @@ pub async fn maintain() {
 		for (key, read) in transcripts {
 			any |= tracker.claude_read(&key, read, now);
 		}
-		for (key, (auto_review, offset)) in reviewers {
-			any |= tracker.codex_reviewer_read(&key, auto_review, offset);
+		for (key, (reviewer, offset)) in reviewers {
+			any |= tracker.codex_reviewer_read(&key, reviewer, offset, now);
 		}
 		if let Some((names, auto_review)) = codex {
 			if CODEX_AUTO_REVIEW.swap(auto_review, Ordering::Relaxed) != auto_review {

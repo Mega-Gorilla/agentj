@@ -39,15 +39,15 @@ pub fn claude_transcript(path: &Path, id: &str, mut offset: u64) -> ClaudeRead {
 			title = Some(t.to_owned());
 		}
 	});
-	ClaudeRead { title, parent, read_to }
+	ClaudeRead { title, parent, read_to: read_to.unwrap_or(offset) }
 }
 
 /// The session that started session `id`, if a line of its transcript says so:
 /// Claude Code writes, first of all and again when it compacts, which sessions
 /// one comes from. Of those only the one that launched this very session
 /// counts: a fork's record also has who launched the session it was forked
-/// from. This is Claude Code's own
-/// format, which may change: then the parent is just not known.
+/// from. This is Claude Code's own format, which may change: then the parent
+/// is just not known.
 fn started_by(line: &[u8], id: &str) -> Option<String> {
 	// the type comes first; most lines are long and of other types
 	let start = &line[..line.len().min(256)];
@@ -69,20 +69,28 @@ fn started_by(line: &[u8], id: &str) -> Option<String> {
 
 /// Hand each complete line from byte `offset` on to `read`. Returns the offset
 /// after the last one: a line still being written waits for the next time.
-fn each_line(file: &std::fs::File, mut offset: u64, mut read: impl FnMut(&[u8])) -> u64 {
+fn each_line(file: &std::fs::File, mut offset: u64, mut read: impl FnMut(&[u8])) -> std::io::Result<u64> {
 	let mut reader = BufReader::with_capacity(1 << 16, file);
-	if reader.seek(SeekFrom::Start(offset)).is_err() {
-		return offset;
-	}
+	reader.seek(SeekFrom::Start(offset))?;
 	let mut line = Vec::new();
 	loop {
 		line.clear();
-		match reader.read_until(b'\n', &mut line) {
-			Ok(n) if n > 0 && line.ends_with(b"\n") => offset += n as u64,
-			_ => return offset,
+		let n = reader.read_until(b'\n', &mut line)?;
+		if !line.ends_with(b"\n") {
+			return Ok(offset);
 		}
+		offset += n as u64;
 		read(&line);
 	}
+}
+
+/// Who answers a Codex thread's approval requests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reviewer {
+	Auto,
+	User,
+	/// It does not say, or could not be read.
+	Unknown,
 }
 
 /// How much of the end of a Codex transcript is searched the first time, one
@@ -91,49 +99,62 @@ fn each_line(file: &std::fs::File, mut offset: u64, mut read: impl FnMut(&[u8]))
 /// step leaves it unknown until the next one.
 const TAIL_STEPS: [u64; 3] = [1 << 20, 8 << 20, 64 << 20];
 
-/// Whether a Codex thread's approval requests go to the automatic reviewer, as
-/// the newest turn in its transcript from byte `offset` on says (0 = not read
-/// before: only the end is searched), and the offset to carry on from.
-pub fn codex_thread_auto_review(path: &Path, offset: u64) -> (Option<bool>, u64) {
-	auto_review_from(path, offset, &TAIL_STEPS)
+/// Who reviews a Codex thread's approval requests, as the newest turn in its
+/// transcript from byte `offset` on says, and the offset to carry on from.
+/// 0 = not read before: only the end is searched. `None` = no turn has started
+/// since `offset`, so that what was read before still holds.
+pub fn codex_reviewer(path: &Path, offset: u64) -> (Option<Reviewer>, u64) {
+	// what cannot be read may hold a new turn: searched from the end next time
+	reviewer_from(path, offset, &TAIL_STEPS).unwrap_or((Some(Reviewer::Unknown), 0))
 }
 
-fn auto_review_from(path: &Path, offset: u64, steps: &[u64]) -> (Option<bool>, u64) {
-	let Ok(file) = std::fs::File::open(path) else { return (None, offset) };
-	let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-	let search = |from: u64| {
-		let mut found = None;
-		let end = each_line(&file, from, |line| found = turn_auto_review(line).or(found));
-		(found, end)
-	};
+fn reviewer_from(path: &Path, offset: u64, steps: &[u64]) -> std::io::Result<(Option<Reviewer>, u64)> {
+	let file = std::fs::File::open(path)?;
+	let len = file.metadata()?.len();
 	if offset > 0 && offset <= len {
-		return search(offset);
+		let mut found = None;
+		let end = each_line(&file, offset, |line| found = turn_reviewer(line).or(found))?;
+		return Ok((found, end));
 	}
-	let mut read = (None, 0);
+	let mut end = 0;
 	for step in steps {
-		// starts inside a line, most likely, which then is no JSON
-		let from = len.saturating_sub(*step);
-		read = search(from);
-		if read.0.is_some() || from == 0 {
+		// from inside a line, most likely: what is left of that one is skipped
+		let from = len.saturating_sub(*step).saturating_sub(1);
+		let (mut found, mut whole) = (None, from == 0);
+		end = each_line(&file, from, |line| {
+			if whole {
+				found = turn_reviewer(line).or(found);
+			}
+			whole = true;
+		})?;
+		if found.is_some() {
+			return Ok((found, end));
+		}
+		if from == 0 {
 			break;
 		}
 	}
-	read
+	Ok((Some(Reviewer::Unknown), end))
 }
 
-/// Whether a line of a Codex transcript starts a turn, and then whether its
-/// approval requests go to the automatic reviewer.
-fn turn_auto_review(line: &[u8]) -> Option<bool> {
+/// If a line of a Codex transcript starts a turn: who reviews its approval
+/// requests.
+fn turn_reviewer(line: &[u8]) -> Option<Reviewer> {
 	// the type comes first; most lines are long and of other types
 	let start = &line[..line.len().min(256)];
 	if !start.windows(14).any(|w| w == b"\"turn_context\"") {
 		return None;
 	}
-	let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
-	if value.get("type")?.as_str()? != "turn_context" {
+	let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else { return Some(Reviewer::Unknown) };
+	if value.get("type").and_then(|t| t.as_str()) != Some("turn_context") {
 		return None;
 	}
-	value.get("payload")?.get("approvals_reviewer")?.as_str().map(is_auto_reviewer)
+	let reviewer = value.get("payload").and_then(|p| p.get("approvals_reviewer")).and_then(|r| r.as_str());
+	Some(match reviewer {
+		Some(name) if is_auto_reviewer(name) => Reviewer::Auto,
+		Some("user") => Reviewer::User,
+		_ => Reviewer::Unknown,
+	})
 }
 
 /// Whether a value of Codex's `approvals_reviewer` is the automatic reviewer
@@ -168,7 +189,7 @@ pub fn codex_auto_review() -> bool {
 
 /// Whether a Codex `config.toml` sends approval requests to the automatic
 /// reviewer: top-level `approvals_reviewer` (`is_auto_reviewer`). The desktop
-/// app can also set this per thread (`codex_thread_auto_review`).
+/// app can also set this per thread (`codex_reviewer`).
 fn auto_review_in(config: &str) -> bool {
 	for line in config.lines().map(str::trim) {
 		if line.starts_with('[') {
@@ -222,6 +243,14 @@ mod tests {
 		assert_eq!(claude_title(&path, 7), (None, 7));
 	}
 
+	/// A line of a Codex transcript that starts a turn.
+	fn turn(reviewer: &str) -> String {
+		format!("{{\"timestamp\":\"t\",\"ordinal\":1,\"type\":\"turn_context\",\"payload\":{{\"approvals_reviewer\":{reviewer}}}}}\n")
+	}
+
+	/// One that only talks about it.
+	const OTHER: &str = "{\"type\":\"response_item\",\"payload\":{\"text\":\"turn_context\",\"approvals_reviewer\":\"user\"}}\n";
+
 	#[test]
 	fn a_transcript_says_which_session_started_it() {
 		let from = |entries: &str| format!("{{\"type\":\"derived-from\",\"v\":1,\"sessionId\":\"s\",\"sessions\":[{entries}]}}");
@@ -261,34 +290,47 @@ mod tests {
 	fn the_newest_turn_says_who_reviews_a_codex_threads_requests() {
 		let dir = crate::paths::test_folder("reviewer");
 		let path = dir.join("rollout.jsonl");
-		let turn = |reviewer: &str| {
-			format!(
-				"{{\"timestamp\":\"t\",\"ordinal\":1,\"type\":\"turn_context\",\"payload\":{{\"approvals_reviewer\":\"{reviewer}\"}}}}\n"
-			)
-		};
-		// a message that only talks about it says nothing
-		let other = "{\"type\":\"response_item\",\"payload\":{\"text\":\"turn_context\",\"approvals_reviewer\":\"user\"}}\n";
-		let text = [&turn("user"), other, &turn("auto_review"), other, other].concat();
+		let auto = turn("\"auto_review\"");
+		let text = [&turn("\"user\""), OTHER, &auto, OTHER, OTHER].concat();
 		std::fs::write(&path, &text).unwrap();
-		let (auto, offset) = codex_thread_auto_review(&path, 0);
-		assert_eq!((auto, offset), (Some(true), text.len() as u64));
+		let end = text.len() as u64;
+		assert_eq!(codex_reviewer(&path, 0), (Some(Reviewer::Auto), end));
 
 		// the end is searched further back only until a turn is found
-		let from_last = (turn("auto_review").len() + 2 * other.len()) as u64;
-		assert_eq!(auto_review_from(&path, 0, &[10, 150]), (None, offset));
-		assert_eq!(auto_review_from(&path, 0, &[10, from_last]), (Some(true), offset));
+		let from_last = (auto.len() + 2 * OTHER.len()) as u64;
+		assert_eq!(reviewer_from(&path, 0, &[10, from_last - 1]).unwrap(), (Some(Reviewer::Unknown), end));
+		assert_eq!(reviewer_from(&path, 0, &[10, from_last]).unwrap(), (Some(Reviewer::Auto), end));
 
 		// later calls read only what was added; a half-written line waits
-		assert_eq!(codex_thread_auto_review(&path, offset), (None, offset));
-		let more = turn("user");
-		std::fs::write(&path, format!("{text}{more}{}", turn("auto_review").trim_end())).unwrap();
-		assert_eq!(codex_thread_auto_review(&path, offset), (Some(false), offset + more.len() as u64));
+		assert_eq!(codex_reviewer(&path, end), (None, end));
+		let more = turn("\"user\"");
+		std::fs::write(&path, format!("{text}{more}{}", auto.trim_end())).unwrap();
+		assert_eq!(codex_reviewer(&path, end), (Some(Reviewer::User), end + more.len() as u64));
 
 		// a file replaced by a shorter one is searched again
-		std::fs::write(&path, turn("guardian_subagent")).unwrap();
-		assert_eq!(codex_thread_auto_review(&path, offset).0, Some(true));
+		std::fs::write(&path, turn("\"guardian_subagent\"")).unwrap();
+		assert_eq!(codex_reviewer(&path, end).0, Some(Reviewer::Auto));
 		std::fs::remove_dir_all(&dir).unwrap();
-		assert_eq!(codex_thread_auto_review(&path, 7), (None, 7));
+	}
+
+	#[test]
+	fn a_newer_turn_that_does_not_say_who_reviews_leaves_it_unknown() {
+		let dir = crate::paths::test_folder("reviewer-unknown");
+		let path = dir.join("rollout.jsonl");
+		let auto = turn("\"auto_review\"");
+		let end = auto.len() as u64;
+		let no_field = "{\"type\":\"turn_context\",\"payload\":{}}\n".to_owned();
+		let broken = "{\"type\":\"turn_context\",\"payload\":{\n".to_owned();
+		for newer in [turn("\"someone_new\""), turn("null"), no_field, broken] {
+			std::fs::write(&path, format!("{auto}{newer}")).unwrap();
+			assert_eq!(codex_reviewer(&path, 0).0, Some(Reviewer::Unknown), "{newer}");
+			assert_eq!(codex_reviewer(&path, end).0, Some(Reviewer::Unknown), "{newer}");
+		}
+		// no turn at all, and a file that cannot be opened
+		std::fs::write(&path, OTHER).unwrap();
+		assert_eq!(codex_reviewer(&path, 0).0, Some(Reviewer::Unknown));
+		std::fs::remove_dir_all(&dir).unwrap();
+		assert_eq!(codex_reviewer(&path, end), (Some(Reviewer::Unknown), 0));
 	}
 
 	#[test]
