@@ -133,6 +133,7 @@ pub struct Session {
 	pub window: Option<isize>,
 	/// A prompt of this session was typed into `window`, as far as known since
 	/// we started: that it only has its name says less (`place_by_prompt`).
+	/// Not once it has ended, unless it was only hidden by hand.
 	#[serde(skip)]
 	pub typed_in: bool,
 	/// A prompt has been typed into this session since we started tracking
@@ -225,6 +226,7 @@ impl Session {
 	/// The session is over as of `ts`; see `ended`.
 	pub fn end(&mut self, ts: u64) {
 		self.ended = Some(ts);
+		self.typed_in = false; // another one may be in that window now
 		self.settle(ts);
 	}
 
