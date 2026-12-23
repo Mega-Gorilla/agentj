@@ -19,6 +19,9 @@ pub struct ClaudeRead {
 	pub parent: Option<String>,
 	/// Where to carry on next time: after the last complete line.
 	pub read_to: u64,
+	/// It was read from its start, not just what was added: no `parent` then
+	/// means that the transcript names none, or none that can be read.
+	pub whole: bool,
 }
 
 /// Whether `path` is that of a transcript in `folder`, by the paths alone.
@@ -52,7 +55,7 @@ fn parts(path: &Path) -> Option<Vec<String>> {
 /// title can be anywhere in the file, so the first call reads all of it and
 /// later calls only what was added.
 pub fn claude_transcript(path: &Path, id: &str, mut offset: u64) -> ClaudeRead {
-	let Ok(file) = std::fs::File::open(path) else { return ClaudeRead { title: None, parent: None, read_to: offset } };
+	let Ok(file) = std::fs::File::open(path) else { return ClaudeRead { title: None, parent: None, read_to: offset, whole: false } };
 	if file.metadata().map(|m| m.len()).unwrap_or(0) < offset {
 		offset = 0; // replaced by a shorter file
 	}
@@ -67,7 +70,9 @@ pub fn claude_transcript(path: &Path, id: &str, mut offset: u64) -> ClaudeRead {
 			title = Some(t.to_owned());
 		}
 	});
-	ClaudeRead { title, parent, read_to: read_to.unwrap_or(offset) }
+	// nothing complete in it yet says nothing
+	let whole = offset == 0 && read_to.as_ref().is_ok_and(|to| *to > 0);
+	ClaudeRead { title, parent, read_to: read_to.unwrap_or(offset), whole }
 }
 
 /// The session that started session `id`, if a line of its transcript says so:
@@ -313,13 +318,21 @@ mod tests {
 		let text = format!("{}\n{{\"type\":\"custom-title\",\"customTitle\":\"Child\"}}\n", from(&launch("p", "s")));
 		std::fs::write(&path, &text).unwrap();
 		let end = text.len() as u64;
-		let read = |title: Option<&str>, parent: Option<&str>| ClaudeRead {
+		let read = |title: Option<&str>, parent: Option<&str>, whole| ClaudeRead {
 			title: title.map(str::to_owned),
 			parent: parent.map(str::to_owned),
 			read_to: end,
+			whole,
 		};
-		assert_eq!(claude_transcript(&path, "s", 0), read(Some("Child"), Some("p")));
-		assert_eq!(claude_transcript(&path, "s", end), read(None, None));
+		assert_eq!(claude_transcript(&path, "s", 0), read(Some("Child"), Some("p"), true));
+		assert_eq!(claude_transcript(&path, "s", end), read(None, None, false));
+		// a shorter file in its place is read from its start
+		std::fs::write(&path, "{}\n").unwrap();
+		assert_eq!(claude_transcript(&path, "s", end), ClaudeRead { title: None, parent: None, read_to: 3, whole: true });
+		// not read, or no complete line in it yet: that says nothing
+		std::fs::write(&path, "{\"type\":").unwrap();
+		assert!(!claude_transcript(&path, "s", 0).whole);
+		assert!(!claude_transcript(&dir.join("none.jsonl"), "s", 0).whole);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 

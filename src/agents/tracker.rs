@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::event::{Event, Hook, next_state};
+use super::event::{Event, Hook, in_turn, next_state};
 use super::model::{Detail, State, Tool, View};
 use super::names::ClaudeRead;
 use super::session::{Evidence, REVIEW_OVERDUE_MS, Session};
@@ -17,9 +17,6 @@ const SWEEP_IDLE_MS: u64 = 30 * 60 * 1000;
 /// How often a session's name, and who reviews an approval request while that
 /// is not known, is read again from disk.
 const NAME_REFRESH_MS: u64 = 10_000;
-/// How far up to look for a session with a known desktop, from one started by
-/// another (`Tracker::placed_ancestor`).
-const ANCESTORS: usize = 8;
 /// Codex names its automatic approval-review subagents like this.
 const CODEX_REVIEWER: &str = "Guardian review";
 
@@ -142,6 +139,10 @@ impl Tracker {
 			place_by_prompt(session, &event, recent, &others);
 		}
 
+		if in_turn(&event) {
+			session.prompted = true; // also when the prompt itself was missed
+		}
+
 		session.track_calls(&event);
 		if let Some(tasks) = event.background_tasks.as_ref().filter(|t| !t.is_empty()) {
 			let tasks: Vec<String> = tasks.iter().map(|t| format!("{} {}", t.kind, t.status)).collect();
@@ -164,8 +165,9 @@ impl Tracker {
 		true
 	}
 
-	/// Sessions to show on the deck.
-	pub fn views(&self, now: u64, codex_auto_review: bool) -> Vec<View> {
+	/// Sessions to show on the deck. `desktops` are the GUIDs of the desktops
+	/// there are now.
+	pub fn views(&self, now: u64, codex_auto_review: bool, desktops: &[String]) -> Vec<View> {
 		self.sessions
 			.iter()
 			.filter(|(_, s)| s.visible())
@@ -176,7 +178,7 @@ impl Tracker {
 					(s.desktop.clone(), s.desktop_from.label())
 				} else if let Some(desktop) = self.namesake_desktop(s) {
 					(Some(desktop), "Claude namesake")
-				} else if let Some(parent) = self.placed_ancestor(s) {
+				} else if let Some(parent) = self.placed_ancestor(s, desktops) {
 					window = parent.window;
 					by_parent = Some(parent.label());
 					(parent.desktop.clone(), "Parent session")
@@ -238,13 +240,15 @@ impl Tracker {
 	/// A session started by another one, whose own window has never been
 	/// opened, borrows the place of the one that started it: there it is
 	/// reached from, and most often it is opened there. If that one's desktop
-	/// is not known either, of the one that started that, and so on. A guess,
-	/// so it is not stored: its own window, or a prompt, says better.
-	fn placed_ancestor(&self, s: &Session) -> Option<&Session> {
+	/// is not known either, or is not among `desktops` any more, of the one
+	/// that started that, and so on. A guess, so it is not stored: its own
+	/// window, or a prompt, says better.
+	fn placed_ancestor(&self, s: &Session, desktops: &[String]) -> Option<&Session> {
 		let mut parent = s.parent.as_deref()?;
-		for _ in 0..ANCESTORS {
+		// no more steps than there are sessions: they may name each other
+		for _ in 0..self.sessions.len() {
 			let above = self.sessions.get(&key(s.tool, parent))?;
-			if above.desktop.is_some() {
+			if above.desktop.as_ref().is_some_and(|d| desktops.contains(d)) {
 				return Some(above);
 			}
 			parent = above.parent.as_deref()?;
@@ -402,7 +406,9 @@ impl Tracker {
 
 	/// What was read from a Claude session's transcript (`path`): its newest
 	/// title and the session that started it, if found, and how far it has been
-	/// read. Returns whether its name or that session changed.
+	/// read. No session found in all of it: none is known any more, whatever
+	/// was read, and saved, before. Returns whether its name or that session
+	/// changed.
 	pub fn claude_read(&mut self, key: &str, path: &str, read: ClaudeRead, now: u64) -> bool {
 		let Some(s) = self.read_from(key, path) else { return false };
 		s.name_checked = now;
@@ -412,7 +418,7 @@ impl Tracker {
 			s.name = read.title;
 			any = true;
 		}
-		if read.parent.is_some() && read.parent != s.parent {
+		if (read.parent.is_some() || read.whole) && read.parent != s.parent {
 			s.parent = read.parent;
 			any = true;
 		}

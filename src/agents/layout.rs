@@ -166,13 +166,6 @@ pub fn tour_step<S: PartialEq>(last: Option<(&[S], usize)>, stops: &[S]) -> usiz
 	}
 }
 
-/// The page of AI Session keys that shows the sessions on `desktop`, or with
-/// `None`, those whose desktop is not known.
-/// `page_of` is the page of each of `sessions` (see `Pages`).
-pub fn page_showing(desktop: Option<usize>, sessions: &[Placed], page_of: &[Option<usize>]) -> Option<usize> {
-	sessions.iter().zip(page_of).find_map(|((_, on), page)| if *on == desktop { *page } else { None })
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -266,15 +259,25 @@ mod tests {
 	}
 
 	#[test]
-	fn summary_key_turns_the_deck_to_the_page_of_the_desktop_it_goes_to() {
+	fn summary_key_turns_the_deck_to_the_page_of_the_session_it_goes_to() {
 		use State::*;
 		// 3 columns a page: desktops 0, 1, 2 on page 1, desktop 5 on page 2
 		let sessions = [(view(Done, 1), Some(0)), (view(Done, 1), Some(1)), (view(Done, 1), Some(2)), (view(Permission, 1), Some(5))];
 		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
 		let pages = paginate(&LANES3, &placed);
-		assert_eq!(page_showing(Some(5), &sessions, &pages.page_of), Some(1));
-		assert_eq!(page_showing(Some(1), &sessions, &pages.page_of), Some(0));
-		assert_eq!(page_showing(Some(4), &sessions, &pages.page_of), None); // nothing shown for it
+		let page = |sessions: &[Placed], pages: &Pages, stop| pages.page_of[tour_session(sessions, Prefs::default(), stop).unwrap()];
+		assert_eq!(page(&sessions, &pages, Some(5)), Some(1));
+		assert_eq!(page(&sessions, &pages, Some(1)), Some(0));
+
+		// more on one desktop, or on none known, than a page has columns: the
+		// page of the one that waits, not the first with others of them
+		for on in [Some(0), None] {
+			let mut sessions: Vec<Placed> = (0..4).map(|_| (view(Working, 1), on)).collect();
+			sessions[3].0.state = Permission;
+			let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
+			assert_eq!(tour_stops(&sessions, Prefs::default()), [on]);
+			assert_eq!(page(&sessions, &paginate(&LANES3, &placed), on), Some(1), "{on:?}");
+		}
 	}
 
 	#[test]
@@ -292,7 +295,7 @@ mod tests {
 		assert_eq!(tour_session(&sessions, Prefs::default(), None), Some(4));
 		// they are on page 2, after the three desktops
 		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
-		assert_eq!(page_showing(None, &sessions, &paginate(&LANES3, &placed).page_of), Some(1));
+		assert_eq!(paginate(&LANES3, &placed).page_of[4], Some(1));
 	}
 
 	#[test]

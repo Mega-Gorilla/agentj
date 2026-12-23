@@ -80,6 +80,9 @@ struct Keys {
 	lanes: HashMap<InstanceId, Option<Tool>>,
 	/// The page of AI sessions each device shows.
 	pages: HashMap<String, usize>,
+	/// The session (`View::id`) each AI Session key shows, as last drawn; none
+	/// for an empty slot, or a key of a screen drawn over the sessions.
+	drawn: HashMap<InstanceId, String>,
 	screen: Screen,
 	presses: Presses,
 	/// The lists held Desktop Agents keys have opened, by device.
@@ -110,7 +113,7 @@ fn agent_view(snap: &Snapshot) -> Vec<Placed> {
 /// `agent_view`, the made-up sessions or the real ones as `demo` says: a
 /// redraw decides once for all its keys (`deck::redraw`).
 fn agent_view_as(snap: &Snapshot, demo: bool) -> Vec<Placed> {
-	let sessions = if demo { demo::sessions(snap, now_ms()) } else { super::visible() };
+	let sessions = if demo { demo::sessions(snap, now_ms()) } else { super::visible(&snap.ids) };
 	let list = in_order(sessions, snap);
 
 	// Say whose desktop is not known, once each time that changes.
@@ -402,8 +405,15 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 		.collect();
 
 	for (id, device) in &devices {
-		for (slot, svg) in device.slots.iter().zip(&faces[id.as_str()].sessions) {
+		let on_keys = overlay(id) == Overlay::Sessions;
+		for ((slot, svg), pick) in device.slots.iter().zip(&faces[id.as_str()].sessions).zip(&device.page.picks) {
 			send(slot, svg.clone()).await;
+			let session = pick.filter(|_| on_keys).map(|i| sessions[i].0.id.clone());
+			let drawn = &mut keys().drawn;
+			match session {
+				Some(session) => drawn.insert(slot.instance_id.clone(), session),
+				None => drawn.remove(&slot.instance_id),
+			};
 		}
 	}
 	let close = super::render::close_button("Close");

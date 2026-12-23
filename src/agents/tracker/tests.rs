@@ -63,6 +63,12 @@ fn state(tracker: &Tracker, tool: Tool, now: u64, auto_review: bool) -> State {
 	tracker.sessions[&key(tool, S)].shown(now, auto_review).0
 }
 
+/// The sessions shown, with desktops D0 to D9 there.
+fn views(tracker: &Tracker, now: u64, auto_review: bool) -> Vec<View> {
+	let desktops: Vec<String> = (0..10).map(|i| format!("D{i}")).collect();
+	tracker.views(now, auto_review, &desktops)
+}
+
 fn window(title: &str, desktop: &str) -> WindowInfo {
 	WindowInfo { process: "claude".to_owned(), title: title.to_owned(), desktop: Some(desktop.to_owned()), hwnd: 0 }
 }
@@ -195,17 +201,17 @@ fn a_command_the_threads_reviewer_answers_never_waits_for_the_user() {
 		assert!(read_reviewer(&mut t, "t1", true));
 		// whatever the config file says
 		assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Reviewing);
-		assert_eq!(t.views(4_000, false)[0].detail.asks, 1);
+		assert_eq!(views(&t, 4_000, false)[0].detail.asks, 1);
 		// reviewed long ago: the call is running, however long that takes
 		let later = 1_001 + REVIEW_OVERDUE_MS;
 		assert_eq!(t.sessions[&key].shown(later, true), (State::Working, 500), "{name}");
-		let view = t.views(1_001 + 2 * STALE_MS, true).remove(0);
+		let view = views(&t, 1_001 + 2 * STALE_MS, true).remove(0);
 		assert_eq!((view.state, view.stale, view.detail.asks), (State::Working, false, 0));
 		// a call started next to it is in review by itself
 		feed(&mut t, Tool::Codex, true, vec![asked(1_500, 2)]);
 		assert!(read_reviewer(&mut t, "t1", true));
 		assert_eq!(t.sessions[&key].shown(later, true), (State::Reviewing, 1_500));
-		assert_eq!(t.views(later, true)[0].detail.asks, 1);
+		assert_eq!(views(&t, later, true)[0].detail.asks, 1);
 	}
 }
 
@@ -224,7 +230,7 @@ fn a_request_the_user_may_have_to_answer_is_not_taken_for_reviewed() {
 		assert_eq!(t.sessions[&key].shown(4_000, true), (State::Reviewing, 1_001));
 		assert_eq!(t.sessions[&key].shown(4_000, false), (State::Permission, 1_002));
 		assert_eq!(t.sessions[&key].shown(later, true), (State::Permission, 1_002));
-		assert_eq!(t.views(later, true)[0].detail.asks, 1);
+		assert_eq!(views(&t, later, true)[0].detail.asks, 1);
 		// answered: only the command is left, and it is running
 		feed(&mut t, Tool::Codex, true, vec![tool("PostToolUse", later, "b", 2)]);
 		assert_eq!(state(&t, Tool::Codex, later, true), State::Working);
@@ -245,7 +251,7 @@ fn who_reviews_a_turn_stays_known_whatever_is_read_later() {
 	let mut t = tracker(vec![thread()]);
 	feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), command_ask(1_001, 1)]);
 	let at_work = |t: &Tracker| {
-		let view = t.views(later, true).remove(0);
+		let view = views(t, later, true).remove(0);
 		assert_eq!((view.state, view.stale, view.detail.asks), (State::Working, false, 0));
 	};
 	// a read that failed or found nothing, before the one that found it
@@ -336,7 +342,7 @@ fn who_reviewed_one_turn_says_nothing_of_the_next() {
 			// as the config file says
 			assert_eq!(state(&t, Tool::Codex, 4_000, true), State::Reviewing);
 			assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Permission);
-			assert_eq!((state(&t, Tool::Codex, later, true), t.views(later, true)[0].detail.asks), (State::Permission, 1));
+			assert_eq!((state(&t, Tool::Codex, later, true), views(&t, later, true)[0].detail.asks), (State::Permission, 1));
 		}
 	}
 	// requests of two turns side by side, each as its own turn says
@@ -376,7 +382,7 @@ fn another_transcript_is_read_from_its_start() {
 	let key = key(Tool::Claude, S);
 	let mut t = tracker(vec![Session { transcript: Some(LOG.to_owned()), ..named(Tool::Claude, S, "Alpha01", None) }]);
 	let from = |path: &str, ts| Event { transcript_path: Some(path.to_owned()), ..ev("UserPromptSubmit", ts) };
-	t.claude_read(&key, LOG, ClaudeRead { title: None, parent: None, read_to: 10 }, 0);
+	t.claude_read(&key, LOG, ClaudeRead { title: None, parent: None, read_to: 10, whole: true }, 0);
 	feed(&mut t, Tool::Claude, false, vec![from(LOG, 20)]);
 	assert_eq!(t.sessions[&key].title_offset, 10);
 	feed(&mut t, Tool::Claude, false, vec![from("two.jsonl", 30)]);
@@ -387,7 +393,7 @@ fn another_transcript_is_read_from_its_start() {
 fn a_title_read_from_a_transcript_since_replaced_is_not_used() {
 	let mut t = tracker(vec![Session { transcript: Some("new.jsonl".to_owned()), ..named(Tool::Claude, S, "Alpha01", None) }]);
 	let key = key(Tool::Claude, S);
-	let titled = |title: &str| ClaudeRead { title: Some(title.to_owned()), parent: None, read_to: 70 };
+	let titled = |title: &str| ClaudeRead { title: Some(title.to_owned()), parent: None, read_to: 70, whole: true };
 	assert!(!t.claude_read(&key, "old.jsonl", titled("Old"), 5));
 	assert_eq!((t.sessions[&key].label(), t.sessions[&key].title_offset, t.sessions[&key].name_checked), ("Alpha01".to_owned(), 0, 0));
 	assert!(t.claude_read(&key, "new.jsonl", titled("New"), 5));
@@ -437,7 +443,7 @@ fn late_events_do_not_bring_an_ended_session_back() {
 	let mut t = Tracker::default();
 	feed(&mut t, Tool::Claude, false, vec![ev("UserPromptSubmit", 10), ev("SessionEnd", 30), tool("PostToolUse", 20, "a", 1)]);
 	assert_eq!(live(&t), 0);
-	assert!(t.views(31, false).is_empty());
+	assert!(views(&t, 31, false).is_empty());
 	// a later event is the session being resumed
 	feed(&mut t, Tool::Claude, false, vec![ev("UserPromptSubmit", 40)]);
 	assert_eq!(state(&t, Tool::Claude, 41, false), State::Working);
@@ -448,10 +454,10 @@ fn late_events_do_not_bring_an_ended_session_back() {
 fn a_resumed_session_still_knows_its_name_and_desktop() {
 	let mut t = tracker(vec![named(Tool::Codex, S, "Beta01", Some("D5"))]);
 	feed(&mut t, Tool::Codex, false, vec![ev("UserPromptSubmit", 10), ev("SessionEnd", 20)]);
-	assert!(t.views(21, false).is_empty());
+	assert!(views(&t, 21, false).is_empty());
 	// e.g. the app was restarted; no prompt has been typed yet
 	feed(&mut t, Tool::Codex, false, vec![ev("SessionStart", 30)]);
-	let views = t.views(31, false);
+	let views = views(&t, 31, false);
 	assert_eq!((views[0].label.as_str(), views[0].desktop.as_deref(), views[0].state), ("Beta01", Some("D5"), State::Idle));
 }
 
@@ -654,9 +660,9 @@ fn refresh_removes_claude_sessions_whose_window_is_gone() {
 fn a_session_cleared_by_mistake_comes_back_with_its_desktop() {
 	let mut t = tracker(vec![done(Tool::Codex, S, "Here", Some("D4"))]);
 	assert_eq!(t.sweep(2_000, false, &[], &[], None).len(), 1);
-	assert!(t.views(2_001, false).is_empty());
+	assert!(views(&t, 2_001, false).is_empty());
 	feed(&mut t, Tool::Codex, false, vec![tool("PreToolUse", 3_000, "a", 1)]);
-	let views = t.views(3_001, false);
+	let views = views(&t, 3_001, false);
 	assert_eq!((views[0].desktop.as_deref(), views[0].state), (Some("D4"), State::Working));
 }
 
@@ -701,14 +707,14 @@ fn a_hidden_session_leaves_the_deck_until_its_next_event() {
 	let mut t = tracker(vec![named(Tool::Claude, "a", "Old tab", Some("D1")), named(Tool::Claude, "b", "Other", Some("D1"))]);
 	feed(&mut t, Tool::Claude, false, vec![Event { session_id: "a".to_owned(), ..ev("Stop", 10) }]);
 	assert_eq!(t.hide(&key(Tool::Claude, "a"), 20), Some("Claude Old tab".to_owned()));
-	let labels = |t: &Tracker, now| t.views(now, false).into_iter().map(|v| v.label).collect::<Vec<_>>();
+	let labels = |t: &Tracker, now| views(t, now, false).into_iter().map(|v| v.label).collect::<Vec<_>>();
 	assert_eq!(labels(&t, 21), vec!["Other"]);
 	// hiding it again, or a session that is not there, does nothing
 	assert_eq!(t.hide(&key(Tool::Claude, "a"), 22), None);
 	assert_eq!(t.hide("Claude:nope", 22), None);
 	// it comes back as soon as it does something
 	feed(&mut t, Tool::Claude, false, vec![Event { session_id: "a".to_owned(), ..ev("UserPromptSubmit", 30) }]);
-	let back = t.views(31, false).into_iter().find(|v| v.label == "Old tab").unwrap();
+	let back = views(&t, 31, false).into_iter().find(|v| v.label == "Old tab").unwrap();
 	assert_eq!((back.state, back.desktop.as_deref()), (State::Working, Some("D1")));
 }
 
@@ -717,14 +723,14 @@ fn the_details_say_what_placed_it_what_runs_in_the_background_and_when_it_last_a
 	let mut t = tracker(vec![Session { cwd: Some(r"C:\src\notes-app".to_owned()), ..named(Tool::Claude, S, "NotesApp", None) }]);
 	t.apply(Tool::Claude, ev("UserPromptSubmit", 10), &[window("NotesApp", "D1")], false);
 	feed(&mut t, Tool::Claude, false, vec![stop_with(20, &[("monitor", "running"), ("shell", "running")])]);
-	let view = t.views(30, false).remove(0);
+	let view = views(&t, 30, false).remove(0);
 	assert_eq!(view.id, key(Tool::Claude, S));
 	let d = view.detail;
 	assert_eq!((d.folder.as_deref(), d.placed_by, d.asks, d.last), (Some("notes-app"), "App window", 0, 20));
 	assert_eq!(d.background, vec!["monitor", "shell"]);
 	// once it is back at work, there is no background work to show
 	feed(&mut t, Tool::Claude, false, vec![ev("UserPromptSubmit", 40)]);
-	assert!(t.views(41, false)[0].detail.background.is_empty());
+	assert!(views(&t, 41, false)[0].detail.background.is_empty());
 }
 
 #[test]
@@ -732,7 +738,7 @@ fn background_work_never_looks_stalled_and_refresh_keeps_it() {
 	let mut t = tracker(vec![named(Tool::Claude, "b", "Build", Some("D2"))]);
 	feed(&mut t, Tool::Claude, false, vec![Event { session_id: "b".to_owned(), ..stop_with(1_000, &[("shell", "running")]) }]);
 	let later = 1_000 + 2 * STALE_MS;
-	let view = t.views(later, false).into_iter().find(|v| v.label == "Build").unwrap();
+	let view = views(&t, later, false).into_iter().find(|v| v.label == "Build").unwrap();
 	assert_eq!((view.state, view.stale), (State::Background, false));
 	// no window shows it (e.g. it runs in a terminal), and still it stays
 	assert!(t.sweep(later, false, &[], &[], Some(&[])).is_empty());
@@ -794,7 +800,7 @@ fn child(id: &str, parent: &str, desktop: Option<&str>) -> Session {
 }
 
 fn shown(t: &Tracker, id: &str) -> View {
-	t.views(0, false).into_iter().find(|v| v.id == key(Tool::Claude, id)).unwrap()
+	views(t, 0, false).into_iter().find(|v| v.id == key(Tool::Claude, id)).unwrap()
 }
 
 #[test]
@@ -828,6 +834,24 @@ fn the_nearest_one_above_with_a_place_counts() {
 }
 
 #[test]
+fn a_place_on_a_desktop_that_is_gone_is_passed_over() {
+	let mut t = tracker(vec![named(Tool::Claude, "g", "grand", Some("D1")), child("p", "g", Some("gone")), child("c", "p", None)]);
+	let view = shown(&t, "c");
+	assert_eq!((view.desktop.as_deref(), view.by_parent.as_deref()), (Some("D1"), Some("grand")));
+	// and with none above that is still there, it is not known
+	t.sessions.get_mut(&key(Tool::Claude, "g")).unwrap().desktop = Some("gone too".to_owned());
+	let view = shown(&t, "c");
+	assert_eq!((view.desktop, view.by_parent), (None, None));
+}
+
+#[test]
+fn a_place_is_found_however_far_above() {
+	let mut list = vec![named(Tool::Claude, "0", "first", Some("D1"))];
+	list.extend((1..=20).map(|i| child(&i.to_string(), &(i - 1).to_string(), None)));
+	assert_eq!(shown(&tracker(list), "20").by_parent.as_deref(), Some("first"));
+}
+
+#[test]
 fn with_no_place_above_the_desktop_stays_unknown() {
 	// the parent not known here, or without a place itself; and no endless
 	// search should two name each other
@@ -843,15 +867,38 @@ fn what_a_transcript_says_is_kept_until_it_says_otherwise() {
 	let c = Session { transcript: Some("c.jsonl".to_owned()), ..Session::new(Tool::Claude, "c", 0) };
 	let mut t = tracker(vec![c]);
 	let id = key(Tool::Claude, "c");
-	let read = |title: Option<&str>, parent: Option<&str>, read_to| ClaudeRead {
+	let read = |title: Option<&str>, parent: Option<&str>, read_to, whole| ClaudeRead {
 		title: title.map(str::to_owned),
 		parent: parent.map(str::to_owned),
 		read_to,
+		whole,
 	};
-	assert!(t.claude_read(&id, "c.jsonl", read(Some("child"), Some("p"), 10), 1));
-	assert!(!t.claude_read(&id, "c.jsonl", read(None, None, 20), 2));
+	assert!(t.claude_read(&id, "c.jsonl", read(Some("child"), Some("p"), 10, true), 1));
+	// nothing in what was added, or not read at all: as before
+	assert!(!t.claude_read(&id, "c.jsonl", read(None, None, 20, false), 2));
 	// read from another transcript than the session has now: says nothing
-	assert!(!t.claude_read(&id, "old.jsonl", read(Some("other"), Some("q"), 99), 3));
+	assert!(!t.claude_read(&id, "old.jsonl", read(Some("other"), Some("q"), 99, true), 3));
 	let s = &t.sessions[&id];
 	assert_eq!((s.name.as_deref(), s.parent.as_deref(), s.title_offset), (Some("child"), Some("p"), 20));
+	// all of it read, as after a restart, and no parent in it that can be
+	// read: not known any more (a name stays: it may have come from a hook)
+	assert!(t.claude_read(&id, "c.jsonl", read(None, None, 30, true), 4));
+	let s = &t.sessions[&id];
+	assert_eq!((s.name.as_deref(), s.parent.as_deref()), (Some("child"), None));
+}
+
+#[test]
+fn a_session_first_heard_of_in_the_middle_of_a_turn_is_shown() {
+	// no name, and its prompt was sent before we listened
+	let mut t = Tracker::default();
+	feed(&mut t, Tool::Claude, false, vec![ask(10, 1)]);
+	let view = views(&t, 11, false).remove(0);
+	assert_eq!((view.state, view.desktop), (State::Permission, None));
+	feed(&mut t, Tool::Claude, false, vec![ev("Stop", 20)]);
+	assert_eq!(views(&t, 21, false)[0].state, State::Done);
+	// one only started, or idle since, has nothing to show
+	let mut t = Tracker::default();
+	let idle = Event { notification_type: Some("idle_prompt".to_owned()), ..ev("Notification", 20) };
+	feed(&mut t, Tool::Claude, false, vec![ev("SessionStart", 10), idle]);
+	assert!(views(&t, 21, false).is_empty());
 }

@@ -109,7 +109,8 @@ desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them
 
 **A "?" in the desktop number.** A Claude Code session that another session started is on no known desktop until its own
 window is opened. Until then it sits with the session that started it, with a "?" after the number (`3?`), and a press
-goes to that session's window. If that one's desktop is not known either, it goes in the last column with just "?";
+goes to that session's window. If that one's desktop is not known either, the one that started that counts, and so on.
+With none of them known, it goes in the last column with just "?";
 there is nowhere to go, so a press opens its details. Both count on AI Summary, and both turn into ordinary keys once
 their desktop is known.
 
@@ -144,8 +145,8 @@ yet is no longer shown until then.
 Send a prompt in Claude Code or Codex. Within a moment its key shows the session's name and **Working**, then
 **Answered** when it is done.
 
-A session shows up once AgentJ knows its virtual desktop. It learns this from the window you send a prompt from, or,
-for the Claude desktop app, from the window titled with the session's name.
+AgentJ learns a session's virtual desktop from the window you send a prompt from, or, for the Claude desktop app, from the
+window titled with the session's name. Until it knows, the desktop number has a "?" (see [Place the keys](#3-place-the-keys)).
 
 ## Uninstall
 

@@ -125,9 +125,10 @@ fn changed() {
 	CHANGED.send_modify(|v| *v = v.wrapping_add(1));
 }
 
-/// Sessions to show on the deck.
-pub fn visible() -> Vec<View> {
-	tracker().views(now_ms(), auto_review())
+/// Sessions to show on the deck. `desktops` are the GUIDs of the desktops
+/// there are now.
+pub fn visible(desktops: &[String]) -> Vec<View> {
+	tracker().views(now_ms(), auto_review(), desktops)
 }
 
 /// Take the session `id` (`View::id`) off the deck until its next event.

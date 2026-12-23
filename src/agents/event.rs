@@ -159,6 +159,17 @@ pub fn next_state(event: &Event) -> Option<State> {
 	}
 }
 
+/// Whether the event comes from a turn, which a prompt has begun: a session
+/// started but never used has none.
+pub fn in_turn(event: &Event) -> bool {
+	match event.hook {
+		// "idle_prompt" also comes with nothing asked yet
+		Hook::Notification => next_state(event) == Some(State::Input),
+		Hook::SessionStart | Hook::Interrupt => false,
+		_ => next_state(event).is_some(),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

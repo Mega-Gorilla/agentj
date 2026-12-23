@@ -99,6 +99,8 @@ pub enum Release {
 #[derive(Clone, Debug, PartialEq)]
 struct Held {
 	key: String,
+	/// AI Session keys: the session the key showed when it went down.
+	session: Option<String>,
 	press: u64,
 	/// It has turned into a hold.
 	long: bool,
@@ -144,11 +146,18 @@ impl Presses {
 		if self.summary.take().is_some() { Release::Short } else { Release::Long }
 	}
 
-	/// Session key `key` went down. Returns the press, for `session_held`.
-	pub fn session_down(&mut self, key: &str) -> u64 {
+	/// Session key `key` went down, showing `session` (`View::id`; `None` for
+	/// an empty slot). Returns the press, for `session_held`.
+	pub fn session_down(&mut self, key: &str, session: Option<String>) -> u64 {
 		let press = self.next();
-		self.session = Some(Held { key: key.to_owned(), press, long: false });
+		self.session = Some(Held { key: key.to_owned(), session, press, long: false });
 		press
+	}
+
+	/// The session that key `key`, held down, showed when it went down: the
+	/// one the press is about, whatever the key shows since.
+	pub fn session_on(&self, key: &str) -> Option<String> {
+		self.session.as_ref().filter(|h| h.key == key)?.session.clone()
 	}
 
 	/// `LONG_PRESS` after session key `key` went down: whether it is still
@@ -175,7 +184,7 @@ impl Presses {
 	/// press of one there. Returns the press, for `agents_held`.
 	pub fn agents_down(&mut self, device: &str, key: &str) -> u64 {
 		let press = self.next();
-		self.agents.insert(device.to_owned(), Held { key: key.to_owned(), press, long: false });
+		self.agents.insert(device.to_owned(), Held { key: key.to_owned(), session: None, press, long: false });
 		press
 	}
 
@@ -243,7 +252,7 @@ mod tests {
 		// a hold on A, while keys of B and an AI Session key come and go
 		let a = presses.agents_down("A", "k");
 		let b = presses.agents_down("B", "k");
-		presses.session_down("s");
+		presses.session_down("s", None);
 		assert_eq!(presses.agents_up("B", "k"), Release::Short);
 		assert!(presses.agents_held("A", "k", a));
 		assert!(!presses.agents_held("B", "k", b));
@@ -273,7 +282,7 @@ mod tests {
 		let mut presses = Presses::default();
 		let mut screen = Screen::Keys;
 		let summary = presses.summary_down();
-		let session = presses.session_down("k1");
+		let session = presses.session_down("k1", None);
 		// the summary key's timer runs out first
 		assert!(presses.summary_held(summary));
 		screen.open_settings(start + LONG_PRESS);
@@ -315,20 +324,32 @@ mod tests {
 	#[test]
 	fn a_session_key_hold_is_that_key_and_that_press_only() {
 		let mut presses = Presses::default();
-		let press = presses.session_down("k1");
+		let press = presses.session_down("k1", None);
 		assert!(!presses.session_held("k2", press));
 		assert!(presses.session_held("k1", press));
 		assert!(!presses.session_held("k1", press)); // once
 		assert_eq!(presses.session_up("k1"), Release::Long);
 
-		let press = presses.session_down("k1");
-		presses.session_down("k2"); // another key went down meanwhile
+		let press = presses.session_down("k1", None);
+		presses.session_down("k2", None); // another key went down meanwhile
 		assert!(!presses.session_held("k1", press));
 		assert_eq!(presses.session_up("k1"), Release::Stray);
 		assert_eq!(presses.session_up("k2"), Release::Stray); // the release of k1 ended it
 
-		presses.session_down("k3");
+		presses.session_down("k3", None);
 		assert_eq!(presses.session_up("k3"), Release::Short);
 		assert_eq!(presses.session_up("k3"), Release::Stray);
+	}
+
+	#[test]
+	fn a_press_is_about_the_session_its_key_showed_when_it_went_down() {
+		let mut presses = Presses::default();
+		presses.session_down("k1", Some("a".to_owned()));
+		assert_eq!((presses.session_on("k1").as_deref(), presses.session_on("k2")), (Some("a"), None));
+		// an empty slot, whatever comes to it while it is held
+		presses.session_down("k1", None);
+		assert_eq!(presses.session_on("k1"), None);
+		presses.session_up("k1");
+		assert_eq!(presses.session_on("k1"), None);
 	}
 }

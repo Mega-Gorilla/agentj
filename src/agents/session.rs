@@ -131,7 +131,8 @@ pub struct Session {
 	/// into, or its app window. Brought to the front when its key is pressed.
 	#[serde(default)]
 	pub window: Option<isize>,
-	/// The user has typed into this session since we started tracking it.
+	/// A prompt has been typed into this session since we started tracking
+	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
 	pub prompted: bool,
 	/// Not a session to show (Codex reviewer threads and other subagents).
