@@ -1,5 +1,6 @@
 //! A session key's detail screen (see `screen`): what each key shows on it.
 
+use super::screen::DetailPress;
 use crate::agents::View;
 use crate::agents::render;
 use crate::desktops::Snapshot;
@@ -34,9 +35,20 @@ pub const DETAIL_KEYS: [DetailKey; 10] = [
 	DetailKey::LastEvent,
 ];
 
-/// What key `k` of the detail screen does.
+/// What key `k` of the detail screen shows.
 pub fn detail_key(k: usize) -> Option<DetailKey> {
 	DETAIL_KEYS.get(k).copied()
+}
+
+/// What pressing key `k` of the detail screen about a session on desktop index
+/// `desktop` does: nothing if the key only tells something or, like Jump with
+/// nowhere to go, is dark (`face`).
+pub fn press(k: usize, desktop: Option<usize>) -> Option<DetailPress> {
+	match detail_key(k)? {
+		DetailKey::Jump => desktop.map(|_| DetailPress::Jump),
+		DetailKey::Hide => Some(DetailPress::Hide),
+		_ => None,
+	}
 }
 
 /// The face of key `what` of the detail screen about `s`, on desktop index

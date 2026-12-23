@@ -112,7 +112,8 @@ window is opened. Until then it sits with the session that started it, with a "?
 goes to that session's window. If that one's desktop is not known either, the one that started that counts, and so on.
 With none of them known, it goes in the last column with just "?";
 there is nowhere to go, so a press opens its details. Both count on AI Summary, and both turn into ordinary keys once
-their desktop is known.
+their desktop is known. Other Claude sessions may show "?" too, until you send a prompt from their window: when that
+window is titled just "Claude", or when another session has the same name.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last
@@ -164,7 +165,7 @@ window titled with the session's name. Until it knows, the desktop number has a 
 | Problem | What to do |
 |---|---|
 | Codex sessions do not change | Approve the hooks: Codex app **Settings > Hooks**, or `/hooks` in the Codex CLI. |
-| A desktop number stays "?" or "3?", or is wrong | Open that session's window, or send a prompt from it. For Codex, press **AI Refresh**. |
+| A desktop number stays "?" or "3?", or is wrong | Send a prompt from that session's window (one titled with the session's name is often enough just open). For Codex, press **AI Refresh**. |
 | A session does not appear | Send a prompt in it. |
 | A session that was closed stays on a key | Press **AI Refresh**, or hold its key and press **Hide**. |
 | A terminal session disappeared after AI Refresh | Expected: see [the note on AI Refresh](#3-place-the-keys). It comes back with its next event. |

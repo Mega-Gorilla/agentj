@@ -81,26 +81,26 @@ pub fn chatgpt_threads() -> Vec<WindowInfo> {
 /// The window to bring to the front on a jump to a session on `desktop`,
 /// from the shown windows of its tool's app (`windows`, front first) and the
 /// window that placed it (`remembered`, if it is still there), in this order:
-/// - an app window titled with the session's name (Claude's window for it), or
-///   when its place is that of the session that started it (`View::by_parent`),
-///   failing that with that one's (`View::titles`);
+/// - an app window titled with the session's name (Claude's window for it);
 /// - the remembered window, if it is still the app or a terminal (a handle
 ///   can be reused by another program once its window has closed);
 /// - Claude: a window titled just "Claude";
 /// - the app window in front.
+///
+/// When its place is that of the session that started it (`View::by_parent`),
+/// it is that one's window that is looked for, by its name and handle, and no
+/// other will do: a window titled with the session's own name would have
+/// placed it, were it known to be its own (`Tracker::place_by_names`).
 ///
 /// Only windows on `desktop` count: the jump is there.
 fn pick_window(view: &View, desktop: &str, remembered: Option<&WindowInfo>, windows: &[WindowInfo]) -> Option<isize> {
 	let here = |w: &&WindowInfo| w.desktop.as_deref() == Some(desktop);
 	let untitled = || windows.iter().filter(here).find(|w| w.title == CLAUDE_APP_TITLE);
 	let titled = |name: &str| windows.iter().filter(here).find(|w| is_titled(w, name));
-	view.titles
-		.iter()
-		.find_map(|name| titled(name))
-		.or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()))
-		.or_else(|| if view.tool == Tool::Claude { untitled() } else { None })
-		.or_else(|| windows.iter().find(here))
-		.map(|w| w.hwnd)
+	let known =
+		view.title.as_deref().and_then(titled).or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()));
+	let any = || if view.tool == Tool::Claude { untitled() } else { None }.or_else(|| windows.iter().find(here));
+	known.or_else(|| if view.by_parent.is_none() { any() } else { None }).map(|w| w.hwnd)
 }
 
 /// Bring the session's window to the front, once its desktop is showing.
@@ -150,7 +150,7 @@ mod tests {
 			since: 0,
 			desktop: Some("D2".to_owned()),
 			by_parent: None,
-			titles: vec![label.to_owned()],
+			title: Some(label.to_owned()),
 			window: None,
 			detail: Detail::default(),
 		}
@@ -191,17 +191,19 @@ mod tests {
 
 	#[test]
 	fn a_jump_to_a_session_placed_by_its_parent_brings_the_parents_window() {
-		let titles = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
-		let view = View { by_parent: Some("parent".to_owned()), titles: titles(&["child", "parent"]), ..shown_as(Tool::Claude, "child") };
+		let view = View { by_parent: Some("parent".to_owned()), title: Some("parent".to_owned()), ..shown_as(Tool::Claude, "child") };
 		let windows = [at(1, window("beta", "D2")), at(2, window("parent", "D2")), at(3, window("parent", "D1"))];
 		assert_eq!(pick_window(&view, "D2", Some(&at(1, window("beta", "D2"))), &windows), Some(2));
-		// its own, once it has one there
-		let windows = [at(2, window("parent", "D2")), at(4, window("child", "D2"))];
-		assert_eq!(pick_window(&view, "D2", None, &windows), Some(4));
-		// neither has a name: the parent's own window, not one titled as their folder
-		let view = View { label: "folder".to_owned(), titles: Vec::new(), ..view };
-		let windows = [at(5, window("folder", "D2")), at(6, window("renamed", "D2"))];
+		// not one with the session's name: it is not known whose that is
+		let windows = [at(4, window("child", "D2")), at(2, window("parent", "D2"))];
+		assert_eq!(pick_window(&view, "D2", None, &windows), Some(2));
+		// the parent has no name: the window it was last seen in, not one
+		// titled as their folder
+		let view = View { label: "folder".to_owned(), title: None, ..view };
+		let windows = [at(5, window("folder", "D2")), at(6, window("renamed", "D2")), at(7, window(CLAUDE_APP_TITLE, "D2"))];
 		assert_eq!(pick_window(&view, "D2", Some(&windows[1]), &windows), Some(6));
+		// and that has closed, or was never seen: no other is brought instead
+		assert_eq!(pick_window(&view, "D2", None, &windows), None);
 	}
 
 	#[test]

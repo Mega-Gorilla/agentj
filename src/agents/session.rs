@@ -241,13 +241,6 @@ impl Session {
 		self.desktop.as_ref().is_some_and(|d| desktops.contains(d))
 	}
 
-	/// Another session started it, or its transcript has not been read yet and
-	/// may say so, and nothing has shown a window of its own so far.
-	pub fn may_have_no_window(&self) -> bool {
-		let unread = self.transcript.is_some() && self.title_offset == 0;
-		self.desktop.is_none() && (self.parent.is_some() || unread)
-	}
-
 	/// The last part of its working folder.
 	pub fn folder(&self) -> Option<String> {
 		self.cwd.as_deref().and_then(|c| std::path::Path::new(c).file_name()).map(|n| n.to_string_lossy().into_owned())

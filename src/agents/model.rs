@@ -87,9 +87,10 @@ pub struct View {
 	/// `desktop` and `window` are a guess: those of the session that started
 	/// this one, of this name (`Tracker::placed_ancestor`).
 	pub by_parent: Option<String>,
-	/// What the window to bring to the front on a jump may be titled,
-	/// likeliest first.
-	pub titles: Vec<String>,
+	/// What the window to bring to the front on a jump is titled, if that is
+	/// known: the session's name, or for a guess (`by_parent`), that of the
+	/// one whose window it is.
+	pub title: Option<String>,
 	/// The window that put it on its desktop, to bring to the front on a jump.
 	pub window: Option<isize>,
 	pub detail: Detail,

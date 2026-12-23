@@ -13,6 +13,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::agents::Tool;
+
 /// A screen closes by itself after this long without a press.
 pub const IDLE: Duration = Duration::from_secs(20);
 /// Holding a key this long opens its screen, without waiting for the release.
@@ -44,6 +46,15 @@ impl Screen {
 
 	pub fn settings_open(&mut self, now: Instant) -> bool {
 		matches!(self.at(now), Screen::Settings { .. })
+	}
+
+	/// Which screen the AI keys of `device` are part of.
+	pub fn on(&mut self, device: &str, now: Instant) -> Showing {
+		match self.at(now) {
+			Screen::Settings { .. } => Showing::Settings,
+			Screen::Detail { device: on, session, .. } if on == device => Showing::Detail(session.clone()),
+			_ => Showing::Sessions,
+		}
 	}
 
 	/// The open detail screen as (device, session).
@@ -83,30 +94,48 @@ impl Screen {
 	}
 }
 
-/// What an AI Session key shows. A press is about what its key showed when it
-/// went down, whatever comes there before it is let go.
+/// Which screen the AI keys of one device are part of (`Screen::on`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Showing {
+	/// The sessions, as usual.
+	Sessions,
+	Settings,
+	/// The detail screen about a session (`View::id`).
+	Detail(String),
+}
+
+/// What a press of an AI Session key does, as the key showed when it was
+/// drawn. A press does what its key showed when it went down, whatever has
+/// become of the session or the key before it is let go: a key that was dark
+/// does nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Face {
-	/// No session.
+	/// No session: nothing.
 	Empty,
 	/// A session (`View::id`). `placed`: on a desktop, known or guessed; not
 	/// when its desktop number is just "?".
 	Session { id: String, placed: bool },
-	/// A key of the settings screen.
-	Settings,
-	/// A key of the detail screen about a session (`View::id`).
-	Detail(String),
+	/// A key of the settings screen, with the checkbox of that tool, if any.
+	Settings(Option<Tool>),
+	/// A key of the detail screen about a session (`View::id`), and what it
+	/// does, if anything.
+	Detail { id: String, does: Option<DetailPress> },
 }
 
-impl Screen {
-	/// Whether a key of `device` that showed `face` is still a key of the
-	/// same screen: if not, a press that began there is not one of what is
-	/// there now.
-	pub fn still_shows(&mut self, device: &str, face: &Face, now: Instant) -> bool {
-		match face {
-			Face::Empty | Face::Session { .. } => !self.settings_open(now) && !self.detail_on(device, now),
-			Face::Settings => self.settings_open(now),
-			Face::Detail(id) => self.detail(now).is_some_and(|(on, session)| on == device && session == *id),
+/// What a lit key of the detail screen does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DetailPress {
+	Jump,
+	Hide,
+}
+
+impl Face {
+	/// The screen it is part of.
+	pub fn showing(&self) -> Showing {
+		match self {
+			Face::Empty | Face::Session { .. } => Showing::Sessions,
+			Face::Settings(_) => Showing::Settings,
+			Face::Detail { id, .. } => Showing::Detail(id.clone()),
 		}
 	}
 }
@@ -167,15 +196,17 @@ impl<T> HeldKeys<T> {
 	}
 }
 
-/// The presses of the keys that can be held: the summary key, the session
-/// keys, and the Desktop Agents keys. Each press is numbered, so that the
+/// The presses of the AI keys and the Desktop Agents keys. The summary key, the
+/// session keys and the Desktop Agents keys can be held; each press of one is numbered, so that the
 /// timer of a press that has ended does not turn a later press into a hold.
 #[derive(Debug, Default)]
 pub struct Presses {
 	count: u64,
-	summary: Option<u64>,
+	summary: HeldKeys<Showing>,
 	sessions: HeldKeys<Face>,
 	agents: HeldKeys<()>,
+	/// The other AI keys held down, and the screen each was part of then.
+	others: HashMap<String, Showing>,
 }
 
 impl Presses {
@@ -184,25 +215,40 @@ impl Presses {
 		self.count
 	}
 
-	/// The summary key went down. Returns the press, for `summary_held`.
-	pub fn summary_down(&mut self) -> u64 {
+	/// The summary key `key` of `device` went down, as part of screen
+	/// `showing`. Returns the press, for `summary_held`.
+	pub fn summary_down(&mut self, device: &str, key: &str, showing: Showing) -> u64 {
 		let press = self.next();
-		self.summary = Some(press);
+		self.summary.down(device, key, showing, press);
 		press
 	}
 
 	/// `LONG_PRESS` after the summary key went down: whether it is still that
 	/// press, now a hold.
-	pub fn summary_held(&mut self, press: u64) -> bool {
-		if self.summary != Some(press) {
-			return false; // let go, or pressed again, meanwhile
-		}
-		self.summary = None; // its release is not a press
-		true
+	pub fn summary_held(&mut self, device: &str, key: &str, press: u64) -> bool {
+		self.summary.hold(device, key, press).is_some()
 	}
 
-	pub fn summary_up(&mut self) -> Release {
-		if self.summary.take().is_some() { Release::Short } else { Release::Long }
+	/// The summary key went up: the screen it was part of when it went down,
+	/// if that was a press; none at the end of a hold.
+	pub fn summary_up(&mut self, device: &str, key: &str) -> Option<Showing> {
+		self.summary.up(device, key).filter(|h| !h.long).map(|h| h.about)
+	}
+
+	/// The summary key left `device`, with its profile: a press of it there
+	/// comes to nothing.
+	pub fn summary_cancel(&mut self, device: &str, key: &str) {
+		self.summary.up(device, key);
+	}
+
+	/// Another AI key went down, as part of screen `showing`.
+	pub fn other_down(&mut self, key: &str, showing: Showing) {
+		self.others.insert(key.to_owned(), showing);
+	}
+
+	/// That key went up: the screen it was part of when it went down.
+	pub fn other_up(&mut self, key: &str) -> Option<Showing> {
+		self.others.remove(key)
 	}
 
 	/// AI Session key `key` of `device` went down, showing `face`, in place of
@@ -329,17 +375,17 @@ mod tests {
 		let start = Instant::now();
 		let mut presses = Presses::default();
 		let mut screen = Screen::Keys;
-		let summary = presses.summary_down();
+		let summary = presses.summary_down("A", "sum", Showing::Sessions);
 		let session = presses.session_down("A", "k1", on("s"));
 		// the summary key's timer runs out first
-		assert!(presses.summary_held(summary));
+		assert!(presses.summary_held("A", "sum", summary));
 		screen.open_settings(start + LONG_PRESS);
 		// then the session key's: it is still held, but settings stay open
 		assert_eq!(presses.session_held("A", "k1", session), Some(on("s")));
 		assert!(!screen.open_detail("A", "s", start + LONG_PRESS + Duration::from_millis(100)));
 		assert!(screen.settings_open(start + LONG_PRESS + Duration::from_millis(100)));
 		// both let go: neither release is a press
-		assert_eq!(presses.summary_up(), Release::Long);
+		assert_eq!(presses.summary_up("A", "sum"), None);
 		assert_eq!(presses.session_up("A", "k1"), None);
 
 		// the other way round, settings take over from the detail screen
@@ -354,19 +400,26 @@ mod tests {
 	#[test]
 	fn a_quick_press_is_a_press_and_a_hold_is_not() {
 		let mut presses = Presses::default();
-		presses.summary_down();
-		assert_eq!(presses.summary_up(), Release::Short);
+		let down = |presses: &mut Presses| presses.summary_down("A", "k", Showing::Sessions);
+		down(&mut presses);
+		assert_eq!(presses.summary_up("A", "k"), Some(Showing::Sessions));
 
-		let press = presses.summary_down();
-		assert!(presses.summary_held(press));
-		assert_eq!(presses.summary_up(), Release::Long);
+		let press = down(&mut presses);
+		assert!(presses.summary_held("A", "k", press));
+		assert_eq!(presses.summary_up("A", "k"), None);
 
 		// the timer of an earlier press does not make a later one a hold
-		let early = presses.summary_down();
-		assert_eq!(presses.summary_up(), Release::Short);
-		presses.summary_down();
-		assert!(!presses.summary_held(early));
-		assert_eq!(presses.summary_up(), Release::Short);
+		let early = down(&mut presses);
+		assert!(presses.summary_up("A", "k").is_some());
+		down(&mut presses);
+		assert!(!presses.summary_held("A", "k", early));
+		assert!(presses.summary_up("A", "k").is_some());
+
+		// it leaves with its profile while held
+		let press = down(&mut presses);
+		presses.summary_cancel("A", "k");
+		assert!(!presses.summary_held("A", "k", press));
+		assert_eq!(presses.summary_up("A", "k"), None);
 	}
 
 	#[test]
@@ -389,29 +442,16 @@ mod tests {
 	}
 
 	#[test]
-	fn a_press_is_about_what_its_key_showed_when_it_went_down() {
+	fn each_devices_keys_are_part_of_the_screen_open_there() {
 		let now = Instant::now();
-		let (mut presses, mut screen) = (Presses::default(), Screen::default());
-		// a key of the sessions held down, while a press of another opens the
-		// detail screen: let go, it is not a press of the key there now
-		presses.session_down("A", "hide", on("a"));
-		let lost = Face::Session { id: "b".to_owned(), placed: false };
-		presses.session_down("A", "k", lost.clone());
-		assert_eq!(presses.session_up("A", "k"), Some(lost));
+		let mut screen = Screen::default();
+		assert_eq!(screen.on("A", now), Showing::Sessions);
 		assert!(screen.open_detail("A", "b", now));
-		assert_eq!(presses.session_up("A", "hide"), None);
-		// nor when it is the latest press, and something else opened the screen
-		assert!(!screen.still_shows("A", &on("a"), now) && !screen.still_shows("A", &Face::Empty, now));
-		assert!(screen.still_shows("B", &on("a"), now)); // the other device's keys are as they were
-		// a key of the detail screen is one while that screen is there
-		let detail = Face::Detail("b".to_owned());
-		assert!(screen.still_shows("A", &detail, now) && !screen.still_shows("B", &detail, now));
-		assert!(!screen.still_shows("A", &Face::Detail("a".to_owned()), now));
-		assert!(!screen.still_shows("A", &detail, now + IDLE * 2));
-		// and one of the settings screen while that is
-		assert!(!screen.still_shows("A", &Face::Settings, now));
+		assert_eq!(screen.on("A", now), Showing::Detail("b".to_owned()));
+		assert_eq!(screen.on("B", now), Showing::Sessions); // the other device's keys are as they were
+		assert_eq!(screen.on("A", now + IDLE * 2), Showing::Sessions);
 		screen.open_settings(now);
-		assert!(screen.still_shows("A", &Face::Settings, now) && !screen.still_shows("B", &on("a"), now));
+		assert_eq!((screen.on("A", now), screen.on("B", now)), (Showing::Settings, Showing::Settings));
 	}
 
 	#[test]

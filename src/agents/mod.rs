@@ -223,9 +223,10 @@ pub async fn sweep() -> usize {
 	// No thread read from windows that are there: reading failed, so what
 	// the windows show is not known.
 	let threads_known = codex.is_empty() || !threads.is_empty();
+	let desktops = crate::desktops::get().snapshot().ids;
 	let (placed, gone) = {
 		let mut tracker = tracker();
-		let placed = tracker.place_by_names(Tool::Codex, &threads);
+		let placed = tracker.place_by_names(Tool::Codex, &threads, &desktops);
 		(placed, tracker.sweep(now_ms(), auto_review(), &claude, &codex, threads_known.then_some(threads.as_slice())))
 	};
 	for label in &gone {
@@ -266,6 +267,7 @@ pub async fn maintain() {
 	.await;
 	let Ok((transcripts, codex, windows)) = found else { return };
 
+	let desktops = crate::desktops::get().snapshot().ids;
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
@@ -279,7 +281,7 @@ pub async fn maintain() {
 			}
 			any |= tracker.codex_names_read(&names, now);
 		}
-		any |= tracker.place_by_windows(&windows);
+		any |= tracker.place_by_names(Tool::Claude, &windows, &desktops);
 	}
 	if any {
 		changed();

@@ -30,8 +30,8 @@ use openaction::{ActionUuid, Instance, InstanceId, visible_instances};
 
 use self::face::{Faces, Overlay, Scene};
 use self::list::{Drawn, Lists};
-use self::screen::{Face, Presses, Screen};
-use super::layout::DevicePage;
+use self::screen::{DetailPress, Face, Presses, Screen, Showing};
+use super::layout::{DevicePage, option_keys};
 use super::{Placed, Tool, View, prefs};
 use crate::clock::now_ms;
 use crate::deck::{ordered, send};
@@ -82,6 +82,8 @@ struct Keys {
 	pages: HashMap<String, usize>,
 	/// What each AI Session key shows, as last drawn.
 	drawn: HashMap<InstanceId, Face>,
+	/// Which screen each other AI key is part of, as last drawn.
+	others: HashMap<InstanceId, Showing>,
 	screen: Screen,
 	presses: Presses,
 	/// The lists held Desktop Agents keys have opened, by device.
@@ -91,6 +93,160 @@ struct Keys {
 	swept: Option<(Instant, usize)>,
 	/// The sessions of the last `agent_view` whose desktop is not known.
 	unplaced: Vec<String>,
+}
+
+/// What letting go of an AI Session key comes to (`Keys::release_session`).
+/// Sessions and desktops by index.
+#[derive(Debug, PartialEq)]
+enum Released {
+	Nothing,
+	/// The detail screen has opened about this session.
+	Opened(usize),
+	/// The open screen stays open for another `IDLE`, or has closed.
+	Screen,
+	/// Tick or clear the tool's checkbox.
+	Toggle(Tool),
+	/// Go to this session, on this desktop.
+	Jump(usize, usize),
+	/// Take the session off the deck.
+	Hide(String),
+}
+
+/// The presses. What a press is still about, and what it does to the screen,
+/// are one step, under one lock: a profile that leaves the device meanwhile
+/// (`leave_session`, `leave_summary`) comes before it, and the press comes to
+/// nothing, or after it, and closes what it opened.
+impl Keys {
+	/// AI Session key `key` of `device` went down. Returns the press if it can
+	/// become a hold, for `hold_session`.
+	fn press_session(&mut self, device: &str, key: &str) -> Option<u64> {
+		let face = self.drawn.get(key).cloned().unwrap_or(Face::Empty);
+		let on_session = matches!(face, Face::Session { .. });
+		let press = self.presses.session_down(device, key, face);
+		on_session.then_some(press)
+	}
+
+	/// `screen::LONG_PRESS` after it: the session (index) it showed then, if it
+	/// is still that press, now a hold, and whether its detail screen opened.
+	fn hold_session(&mut self, device: &str, key: &str, press: u64, sessions: &[Placed], now: Instant) -> Option<(usize, bool)> {
+		let Some(Face::Session { id, .. }) = self.presses.session_held(device, key, press) else { return None };
+		let i = index_of(sessions, &id)?;
+		Some((i, self.open_detail(device, &id, now)))
+	}
+
+	/// It went up: do to the screen what the key showed when it went down, and
+	/// return the rest. Nothing if another screen has come since.
+	fn release_session(&mut self, device: &str, key: &str, sessions: &[Placed], now: Instant) -> Released {
+		let Some(face) = self.presses.session_up(device, key) else { return Released::Nothing };
+		if self.screen.on(device, now) != face.showing() {
+			return Released::Nothing;
+		}
+		match face {
+			Face::Empty | Face::Settings(None) => Released::Nothing,
+			Face::Settings(Some(tool)) => {
+				self.screen.touch(now);
+				Released::Toggle(tool)
+			}
+			Face::Session { id, placed } => match index_of(sessions, &id).map(|i| (i, sessions[i].1)) {
+				Some((i, Some(desktop))) if placed => Released::Jump(i, desktop),
+				// "?" when pressed (also if its place is known by now: Jump is
+				// on the detail screen), or its desktop has gone since
+				Some((i, _)) if self.open_detail(device, &id, now) => Released::Opened(i),
+				_ => Released::Nothing,
+			},
+			Face::Detail { id, does } => {
+				let at = index_of(sessions, &id).map(|i| (i, sessions[i].1));
+				let (close, then) = match (does, at) {
+					(Some(DetailPress::Jump), Some((i, Some(desktop)))) => (true, Released::Jump(i, desktop)),
+					(Some(DetailPress::Jump), None) => (true, Released::Screen), // it has gone
+					(Some(DetailPress::Hide), _) => (true, Released::Hide(id)),
+					// its desktop has gone, or nothing for the key to do
+					(Some(DetailPress::Jump), Some((_, None))) | (None, _) => (false, Released::Screen),
+				};
+				if close {
+					self.screen = Screen::Keys;
+				} else {
+					self.screen.touch(now);
+				}
+				then
+			}
+		}
+	}
+
+	/// Open the detail screen about session `id` on `device`, closing a list
+	/// open there: one screen at a time on a device. Returns whether it opened:
+	/// not over the settings screen.
+	fn open_detail(&mut self, device: &str, id: &str, now: Instant) -> bool {
+		let opened = self.screen.open_detail(device, id, now);
+		if opened {
+			self.lists.close(device);
+		}
+		opened
+	}
+
+	/// AI Session key `key` left `device`, most likely with its profile: a
+	/// press of it comes to nothing, and a detail screen there closes, also
+	/// where there is no summary key to leave with it.
+	fn leave_session(&mut self, device: &str, key: &str, now: Instant) {
+		self.lanes.remove(key);
+		self.drawn.remove(key);
+		self.presses.session_cancel(device, key);
+		if self.screen.detail_on(device, now) {
+			self.screen = Screen::Keys;
+		}
+	}
+
+	/// The summary key `key` of `device` went down. Returns the press if it can
+	/// become a hold: not where it is dark.
+	fn press_summary(&mut self, device: &str, key: &str) -> Option<u64> {
+		let showing = self.others.get(key).cloned()?;
+		let dark = matches!(showing, Showing::Detail(_));
+		let press = self.presses.summary_down(device, key, showing);
+		(!dark).then_some(press)
+	}
+
+	/// `screen::LONG_PRESS` after it: whether it is still that press, now a
+	/// hold, which has opened the settings screen.
+	fn hold_summary(&mut self, device: &str, key: &str, press: u64, now: Instant) -> bool {
+		let held = self.presses.summary_held(device, key, press);
+		if held {
+			self.screen.open_settings(now);
+		}
+		held
+	}
+
+	/// It went up after a short press: the screen it is part of, now as when it
+	/// went down; none if that is no longer the same.
+	fn release_summary(&mut self, device: &str, key: &str, now: Instant) -> Option<Showing> {
+		self.presses.summary_up(device, key).filter(|then| *then == self.screen.on(device, now))
+	}
+
+	/// The summary key left `device`, most likely with its profile: a press of
+	/// it comes to nothing, and the settings and detail screens close.
+	fn leave_summary(&mut self, device: &str, key: &str) {
+		self.others.remove(key);
+		self.presses.summary_cancel(device, key);
+		self.screen = Screen::Keys;
+	}
+
+	/// A page or refresh key went down.
+	fn press_other(&mut self, key: &str) {
+		match self.others.get(key).cloned() {
+			Some(showing) => self.presses.other_down(key, showing),
+			None => _ = self.presses.other_up(key), // not drawn yet
+		}
+	}
+
+	/// It went up: the screen it is part of, now as when it went down; none if
+	/// that is no longer the same.
+	fn release_other(&mut self, device: &str, key: &str, now: Instant) -> Option<Showing> {
+		self.presses.other_up(key).filter(|then| *then == self.screen.on(device, now))
+	}
+}
+
+/// The session `id` (`View::id`) among `sessions`, unless it has gone.
+fn index_of(sessions: &[Placed], id: &str) -> Option<usize> {
+	sessions.iter().position(|(s, _)| s.id == id)
 }
 
 static KEYS: LazyLock<Mutex<Keys>> = LazyLock::new(Default::default);
@@ -336,13 +492,6 @@ struct Device {
 	page: DevicePage,
 }
 
-impl Device {
-	/// The position of the key `instance_id` among the device's AI Session keys.
-	fn key_index(&self, instance_id: &str) -> Option<usize> {
-		self.slots.iter().position(|s| s.instance_id == instance_id)
-	}
-}
-
 /// Every device with AI Session keys, by device id, laid out for `sessions`.
 async fn devices(sessions: &[Placed]) -> HashMap<String, Device> {
 	let slots = ordered(AGENT).await;
@@ -404,15 +553,19 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 		.collect();
 
 	for (id, device) in &devices {
-		let shows = |pick: Option<usize>| match (overlay(id), pick) {
-			(Overlay::Settings, _) => Face::Settings,
-			(Overlay::Detail(i), _) => Face::Detail(sessions[i].0.id.clone()),
+		let options = option_keys(&device.lanes);
+		let shows = |k: usize, pick: Option<usize>| match (overlay(id), pick) {
+			(Overlay::Settings, _) => Face::Settings(options.iter().find(|(_, key)| *key == Some(k)).map(|(tool, _)| *tool)),
+			(Overlay::Detail(i), _) => {
+				let (s, desktop) = &sessions[i];
+				Face::Detail { id: s.id.clone(), does: detail::press(k, *desktop) }
+			}
 			(Overlay::Sessions, Some(i)) => Face::Session { id: sessions[i].0.id.clone(), placed: sessions[i].1.is_some() },
 			(Overlay::Sessions, None) => Face::Empty,
 		};
-		for ((slot, svg), pick) in device.slots.iter().zip(&faces[id.as_str()].sessions).zip(&device.page.picks) {
+		for (k, ((slot, svg), pick)) in device.slots.iter().zip(&faces[id.as_str()].sessions).zip(&device.page.picks).enumerate() {
 			send(slot, svg.clone()).await;
-			keys().drawn.insert(slot.instance_id.clone(), shows(*pick));
+			keys().drawn.insert(slot.instance_id.clone(), shows(k, *pick));
 		}
 	}
 	let close = super::render::close_button("Close");
@@ -426,7 +579,14 @@ pub async fn draw(snap: &Snapshot, shown: &Shown) {
 			_ => &f.summary,
 		};
 		send(key, svg.clone()).await;
+		let showing = match overlay(&key.device_id) {
+			Overlay::Sessions => Showing::Sessions,
+			Overlay::Settings => Showing::Settings,
+			Overlay::Detail(i) => Showing::Detail(sessions[i].0.id.clone()),
+		};
+		keys().others.insert(key.instance_id.clone(), showing);
 	}
+	keys().others.retain(|id, _| others.iter().any(|(_, key)| key.instance_id == *id));
 }
 
 /// Go to a session: switch to its desktop (index `desktop`), then, once that
@@ -446,7 +606,136 @@ fn jump_to(view: &View, desktop: usize) {
 
 #[cfg(test)]
 mod tests {
+	use super::screen::IDLE;
 	use super::*;
+
+	/// The demo's sessions, all on a desktop, but for the first, on `desktop`.
+	fn sample(desktop: Option<usize>) -> Vec<Placed> {
+		let snap = Snapshot { names: vec![String::new(); 2], ids: vec!["D0".into(), "D1".into()], current: 0 };
+		demo::sessions(&snap, 0).into_iter().enumerate().map(|(i, s)| (s, if i == 0 { desktop } else { Some(1) })).collect()
+	}
+
+	/// Draw key `key` of device "A" as `Face`, as `draw` does.
+	fn shows(keys: &mut Keys, key: &str, face: Face) {
+		keys.drawn.insert(key.to_owned(), face);
+	}
+
+	/// Draw the summary and refresh keys of device "A", as `draw` does.
+	fn draw_others(keys: &mut Keys, now: Instant) {
+		for key in ["sum", "refresh"] {
+			let showing = keys.screen.on("A", now);
+			keys.others.insert(key.to_owned(), showing);
+		}
+	}
+
+	#[test]
+	fn a_press_does_what_its_key_showed_when_it_went_down() {
+		let now = Instant::now();
+		let (lost, found) = (sample(None), sample(Some(0)));
+		let id = lost[0].0.id.clone();
+		let mut keys = Keys::default();
+		// "?" when it went down, on a desktop when let go: its details, no jump
+		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: false });
+		keys.press_session("A", "k");
+		assert_eq!(keys.release_session("A", "k", &found, now), Released::Opened(0));
+		// there too: Jump was dark when it went down
+		let jump = 5;
+		shows(&mut keys, "k", Face::Detail { id: id.clone(), does: detail::press(jump, lost[0].1) });
+		keys.press_session("A", "k");
+		assert_eq!(keys.release_session("A", "k", &found, now), Released::Screen);
+		assert_eq!(keys.screen.on("A", now), Showing::Detail(id.clone())); // still open
+		// pressed again once it is lit, it goes there
+		shows(&mut keys, "k", Face::Detail { id: id.clone(), does: detail::press(jump, found[0].1) });
+		keys.press_session("A", "k");
+		assert_eq!(keys.release_session("A", "k", &found, now), Released::Jump(0, 0));
+		assert_eq!(keys.screen.on("A", now), Showing::Sessions);
+		// and so does the session's own key; one that has gone since does nothing
+		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: true });
+		keys.press_session("A", "k");
+		assert_eq!(keys.release_session("A", "k", &found, now), Released::Jump(0, 0));
+		keys.press_session("A", "k");
+		assert_eq!(keys.release_session("A", "k", &[], now), Released::Nothing);
+	}
+
+	#[test]
+	fn a_press_of_a_screen_that_has_gone_is_none_of_the_one_there_now() {
+		let now = Instant::now();
+		let sessions = sample(Some(0));
+		let id = sessions[0].0.id.clone();
+		let mut keys = Keys::default();
+		// a key of the sessions, held while the detail screen opens
+		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: true });
+		keys.press_session("A", "k");
+		assert!(keys.open_detail("A", &id, now));
+		assert_eq!(keys.release_session("A", "k", &sessions, now), Released::Nothing);
+		// Hide, held until the screen has closed by itself
+		shows(&mut keys, "k", Face::Detail { id: id.clone(), does: Some(DetailPress::Hide) });
+		keys.press_session("A", "k");
+		assert_eq!(keys.release_session("A", "k", &sessions, now + IDLE * 2), Released::Nothing);
+	}
+
+	#[test]
+	fn keys_dark_on_the_detail_screen_stay_so_until_let_go() {
+		let now = Instant::now();
+		for by_itself in [false, true] {
+			let mut keys = Keys::default();
+			assert!(keys.open_detail("A", "s", now));
+			draw_others(&mut keys, now);
+			assert_eq!(keys.press_summary("A", "sum"), None); // nor does holding it do anything
+			keys.press_other("refresh");
+			let later = if by_itself {
+				now + IDLE * 2
+			} else {
+				keys.screen = Screen::Keys; // Close
+				now
+			};
+			assert_eq!(keys.release_summary("A", "sum", later), None);
+			assert_eq!(keys.release_other("A", "refresh", later), None);
+			// pressed again as part of the sessions, they do what they do there
+			draw_others(&mut keys, later);
+			assert!(keys.press_summary("A", "sum").is_some());
+			keys.press_other("refresh");
+			assert_eq!(keys.release_summary("A", "sum", later), Some(Showing::Sessions));
+			assert_eq!(keys.release_other("A", "refresh", later), Some(Showing::Sessions));
+		}
+	}
+
+	#[test]
+	fn a_profile_that_leaves_takes_its_presses_and_its_screens_with_it() {
+		let now = Instant::now();
+		let sessions = sample(Some(0));
+		let id = sessions[0].0.id.clone();
+		let mut keys = Keys::default();
+		draw_others(&mut keys, now);
+		let press = |keys: &mut Keys| {
+			shows(keys, "k", Face::Session { id: id.clone(), placed: true });
+			keys.press_session("A", "k").unwrap()
+		};
+		// it leaves before the hold: nothing opens
+		let held = press(&mut keys);
+		keys.leave_session("A", "k", now);
+		assert_eq!(keys.hold_session("A", "k", held, &sessions, now), None);
+		assert_eq!(keys.screen.on("A", now), Showing::Sessions);
+		// the summary key leaves first, then the hold, then the session key
+		let held = press(&mut keys);
+		keys.leave_summary("A", "sum");
+		assert_eq!(keys.hold_session("A", "k", held, &sessions, now), Some((0, true)));
+		keys.leave_session("A", "k", now);
+		assert_eq!(keys.screen.on("A", now), Showing::Sessions);
+		// keys of another device leave its screen open
+		let held = press(&mut keys);
+		assert_eq!(keys.hold_session("A", "k", held, &sessions, now), Some((0, true)));
+		keys.leave_session("B", "j", now);
+		assert_eq!(keys.screen.on("A", now), Showing::Detail(id.clone()));
+		// the summary key, held when it leaves, opens no settings
+		draw_others(&mut keys, now + IDLE * 2);
+		keys.screen = Screen::Keys;
+		draw_others(&mut keys, now);
+		let held = keys.press_summary("A", "sum").unwrap();
+		keys.leave_summary("A", "sum");
+		assert!(!keys.hold_summary("A", "sum", held, now));
+		assert_eq!(keys.screen.on("A", now), Showing::Sessions);
+	}
 
 	#[test]
 	fn sessions_go_by_desktop_and_those_with_none_known_come_last() {

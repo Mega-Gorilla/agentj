@@ -243,7 +243,7 @@ mod tests {
 			since,
 			desktop: None,
 			by_parent: None,
-			titles: Vec::new(),
+			title: None,
 			window: None,
 			detail: Default::default(),
 		}

@@ -151,7 +151,7 @@ mod tests {
 			since: 0,
 			desktop: None,
 			by_parent: None,
-			titles: Vec::new(),
+			title: None,
 			window: None,
 			detail: Detail::default(),
 		}
