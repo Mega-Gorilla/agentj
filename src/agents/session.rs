@@ -58,15 +58,6 @@ impl Evidence {
 	}
 }
 
-/// Who answers the approval requests of a Codex turn, as its transcript says.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TurnReviewer {
-	/// The turn's id.
-	pub turn: String,
-	/// The automatic reviewer, or else the user.
-	pub auto: bool,
-}
-
 /// An approval request that has not been answered as far as we know.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
@@ -80,6 +71,20 @@ pub struct Ask {
 	/// Codex: the id of the turn it was made in.
 	#[serde(default)]
 	pub turn: Option<String>,
+	/// Codex: whether that turn's requests go to the automatic reviewer or
+	/// else to the user, as the thread's transcript says; `None` = not known.
+	/// Once known, it stays so: a turn's reviewer does not change.
+	#[serde(default)]
+	pub reviewer: Option<bool>,
+	/// Codex: when to look for that in the transcript (again): 0 = at once.
+	#[serde(skip)]
+	pub next_read: u64,
+}
+
+impl Ask {
+	pub fn new(call: u64, at: u64) -> Self {
+		Ask { call, at, threads: false, turn: None, reviewer: None, next_read: 0 }
+	}
 }
 
 /// A tool call that has started and not finished.
@@ -149,17 +154,10 @@ pub struct Session {
 	/// that its name and desktop are still known if it is resumed.
 	#[serde(default)]
 	pub ended: Option<u64>,
-	/// Codex: who reviews the approval requests of the newest turn in its
-	/// transcript; `None` = not known.
-	#[serde(default)]
-	pub reviewer: Option<TurnReviewer>,
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
-	/// Codex: when `reviewer` was last read from its transcript.
-	#[serde(skip)]
-	pub reviewer_checked: u64,
-	/// How far the transcript has been read (see `names`): 0 = not yet.
+	/// Claude: how far the transcript has been read (see `names`): 0 = not yet.
 	#[serde(skip)]
 	pub read_to: u64,
 }
@@ -188,9 +186,7 @@ impl Session {
 			background: Vec::new(),
 			ended: None,
 			name_checked: 0,
-			reviewer_checked: 0,
 			read_to: 0,
-			reviewer: None,
 		}
 	}
 
@@ -249,12 +245,10 @@ impl Session {
 	/// What an open approval request is waiting for: the user (`Permission`),
 	/// the automatic reviewer (`Reviewing`), or nobody any more, its call being
 	/// at work (`Working`, see `REVIEW_OVERDUE_MS`). `codex_auto_review` is what
-	/// the config file says, for a request not known to differ. What is known of
-	/// one turn says nothing of the next.
+	/// the config file says, for a request not known to differ.
 	fn ask_state(&self, ask: &Ask, now: u64, codex_auto_review: bool) -> State {
 		let in_review = now.saturating_sub(ask.at) < REVIEW_OVERDUE_MS;
-		let known = self.reviewer.as_ref().filter(|r| ask.turn.as_ref() == Some(&r.turn));
-		match known.map(|r| r.auto) {
+		match ask.reviewer {
 			_ if self.tool != Tool::Codex => State::Permission,
 			Some(false) => State::Permission,
 			Some(true) if ask.threads && in_review => State::Reviewing,
@@ -356,14 +350,17 @@ impl Session {
 					Some(i) => {
 						self.finished.remove(i);
 					}
-					None => self.asks.push(Ask { call, at: ts, threads: event.goes_to_threads_reviewer(), turn: event.turn_id.clone() }),
+					None => {
+						let (threads, turn) = (event.goes_to_threads_reviewer(), event.turn_id.clone());
+						self.asks.push(Ask { threads, turn, ..Ask::new(call, ts) });
+					}
 				}
 			}
 			// Stands in for a request that did not arrive. Not known which
 			// call it is for, so only the end of the batch settles it.
 			Hook::Notification if event.is_permission_reminder() => {
 				if self.asks.is_empty() && ts > self.settled {
-					self.asks.push(Ask { call: 0, at: ts, threads: false, turn: None });
+					self.asks.push(Ask::new(0, ts));
 				}
 			}
 			hook if hook.settles() => self.settle(ts),
