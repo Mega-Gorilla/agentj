@@ -9,6 +9,9 @@ use crate::win::window::{self, WindowInfo};
 
 /// Title of a Claude desktop window that does not show its session's name.
 pub const CLAUDE_APP_TITLE: &str = "Claude";
+/// What the Claude desktop app puts after the session's name in the title of
+/// some of its windows, now and then: "NotesApp — Claude".
+const CLAUDE_TITLE_END: &str = " — Claude";
 
 /// Programs a prompt is typed into when an agent runs in a terminal.
 const TERMINALS: [&str; 8] = ["WindowsTerminal", "Code", "cmd", "powershell", "pwsh", "conhost", "OpenConsole", "wezterm-gui"];
@@ -33,6 +36,13 @@ pub fn typed_from(tool: Tool, process: &str) -> Option<Evidence> {
 	} else {
 		None
 	}
+}
+
+/// Whether `window` is titled with the session name `name`, alone or, for the
+/// Claude app, with the app's own name after it (`CLAUDE_TITLE_END`).
+pub fn is_titled(window: &WindowInfo, name: &str) -> bool {
+	let claude = || own_apps(Tool::Claude).iter().any(|p| p.eq_ignore_ascii_case(&window.process));
+	window.title == name || (window.title.strip_suffix(CLAUDE_TITLE_END) == Some(name) && claude())
 }
 
 /// The titled windows of the tool's app.
@@ -80,10 +90,13 @@ pub fn chatgpt_threads() -> Vec<WindowInfo> {
 /// Only windows on `desktop` count: the jump is there.
 fn pick_window(view: &View, desktop: &str, remembered: Option<&WindowInfo>, windows: &[WindowInfo]) -> Option<isize> {
 	let here = |w: &&WindowInfo| w.desktop.as_deref() == Some(desktop);
-	let titled = |title: &str| windows.iter().filter(here).find(|w| w.title == title);
-	titled(&view.label)
+	let untitled = || windows.iter().filter(here).find(|w| w.title == CLAUDE_APP_TITLE);
+	windows
+		.iter()
+		.filter(here)
+		.find(|w| is_titled(w, &view.label))
 		.or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()))
-		.or_else(|| if view.tool == Tool::Claude { titled(CLAUDE_APP_TITLE) } else { None })
+		.or_else(|| if view.tool == Tool::Claude { untitled() } else { None })
 		.or_else(|| windows.iter().find(here))
 		.map(|w| w.hwnd)
 }
@@ -147,6 +160,21 @@ mod tests {
 		// the other tool's app, or a browser, says nothing
 		assert_eq!(typed_from(Tool::Claude, "ChatGPT"), None);
 		assert_eq!(typed_from(Tool::Claude, "firefox"), None);
+	}
+
+	#[test]
+	fn a_claude_window_may_have_the_apps_name_after_the_sessions() {
+		assert!(is_titled(&window("alpha", "D1"), "alpha"));
+		assert!(is_titled(&window("alpha — Claude", "D1"), "alpha"));
+		assert!(is_titled(&window("alpha — Claude", "D1"), "alpha — Claude"));
+		assert!(!is_titled(&window("alpha — Claude", "D1"), "beta"));
+		assert!(!is_titled(&window("alpha two — Claude", "D1"), "alpha"));
+		assert!(!is_titled(&window(CLAUDE_APP_TITLE, "D1"), ""));
+		// only the Claude app does that
+		assert!(!is_titled(&terminal("alpha — Claude", "D1"), "alpha"));
+		// and a jump finds the window by it
+		let windows = [at(1, window("beta", "D2")), at(2, window("alpha — Claude", "D2"))];
+		assert_eq!(pick_window(&shown_as(Tool::Claude, "alpha"), "D2", None, &windows), Some(2));
 	}
 
 	#[test]

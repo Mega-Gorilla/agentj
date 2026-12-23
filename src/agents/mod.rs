@@ -64,7 +64,8 @@ fn prompt_timing_ms(tool: Tool) -> (u64, u64) {
 
 static TRACKER: LazyLock<Mutex<Tracker>> = LazyLock::new(|| Mutex::new(Tracker { sessions: store::load(now_ms()) }));
 static CHANGED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
-/// Whether Codex sends approval requests to its automatic reviewer.
+/// Whether Codex's config file sends approval requests to its automatic
+/// reviewer (a thread can differ: `Session::auto_review`).
 static CODEX_AUTO_REVIEW: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(names::codex_auto_review()));
 
 fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
@@ -215,7 +216,7 @@ pub async fn maintain() {
 	let now = now_ms();
 	// a file that could not be read at the start may be read now, before
 	// anything else, so that its sessions get their names and places read
-	let (read, removed, (claude_due, codex_due)) = {
+	let (read, removed, due) = {
 		let mut tracker = tracker();
 		let read = read_late(&mut tracker);
 		(read, tracker.prune(now), tracker.names_due(now))
@@ -223,18 +224,26 @@ pub async fn maintain() {
 
 	let found = tokio::task::spawn_blocking(move || {
 		let titles: Vec<_> =
-			claude_due.into_iter().map(|(key, path, offset)| (key, names::claude_title(std::path::Path::new(&path), offset))).collect();
-		let codex = codex_due.then(|| (names::codex_names(), names::codex_auto_review()));
-		(titles, codex, windows::app_windows(Tool::Claude))
+			due.claude.into_iter().map(|(key, path, offset)| (key, names::claude_title(std::path::Path::new(&path), offset))).collect();
+		let reviewers: Vec<_> = due
+			.codex_threads
+			.into_iter()
+			.map(|(key, path, offset)| (key, names::codex_thread_auto_review(std::path::Path::new(&path), offset)))
+			.collect();
+		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
+		(titles, reviewers, codex, windows::app_windows(Tool::Claude))
 	})
 	.await;
-	let Ok((titles, codex, windows)) = found else { return };
+	let Ok((titles, reviewers, codex, windows)) = found else { return };
 
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
 		for (key, (title, offset)) in titles {
 			any |= tracker.claude_title_read(&key, title, offset, now);
+		}
+		for (key, (auto_review, offset)) in reviewers {
+			any |= tracker.codex_reviewer_read(&key, auto_review, offset);
 		}
 		if let Some((names, auto_review)) = codex {
 			if CODEX_AUTO_REVIEW.swap(auto_review, Ordering::Relaxed) != auto_review {

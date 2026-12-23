@@ -157,6 +157,36 @@ fn codex_automatic_review_is_not_waiting_for_the_user() {
 }
 
 #[test]
+fn a_codex_thread_known_to_use_the_reviewer_never_waits_for_the_user() {
+	let key = key(Tool::Codex, S);
+	let mut t = Tracker::default();
+	feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), tool("PreToolUse", 1_000, "a", 1), ask(1_001, 1)]);
+	assert!(t.codex_reviewer_read(&key, Some(true), 10));
+	// whatever the config file says
+	assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Reviewing);
+	// reviewed long ago: the call is running, however long that takes
+	let later = 1_001 + REVIEW_OVERDUE_MS;
+	assert_eq!(t.sessions[&key].shown(later, true), (State::Working, 500));
+	let view = t.views(1_001 + 2 * STALE_MS, true).remove(0);
+	assert_eq!((view.state, view.stale), (State::Working, false));
+	// a call started next to it is in review by itself
+	feed(&mut t, Tool::Codex, true, vec![ask(1_500, 2)]);
+	assert_eq!(t.sessions[&key].shown(later, true), (State::Reviewing, 1_500));
+	// nothing new in the transcript changes nothing
+	assert!(!t.codex_reviewer_read(&key, None, 20));
+	assert!(!t.codex_reviewer_read(&key, Some(true), 30));
+	assert_eq!((t.sessions[&key].auto_review, t.sessions[&key].read_to), (Some(true), 30));
+}
+
+#[test]
+fn a_codex_thread_known_to_ask_the_user_does_so_at_once() {
+	let mut t = Tracker::default();
+	feed(&mut t, Tool::Codex, true, vec![tool("PreToolUse", 1_000, "a", 1), ask(1_001, 1)]);
+	assert!(t.codex_reviewer_read(&key(Tool::Codex, S), Some(false), 10));
+	assert_eq!(state(&t, Tool::Codex, 1_002, true), State::Permission);
+}
+
+#[test]
 fn codex_rejected_request_goes_when_the_next_batch_starts() {
 	// A rejection sends no event; a call of the next batch shows the model got its answer.
 	let mut t = Tracker::default();
@@ -231,6 +261,21 @@ fn a_window_with_the_sessions_name_places_it() {
 	let mut t = tracker(vec![named(Tool::Claude, "a", "Alpha01", Some("D5"))]);
 	assert!(t.place_by_windows(&[window("Alpha01", "D3"), window("Other", "D1")]));
 	assert_eq!(t.sessions["Claude:a"].desktop.as_deref(), Some("D3"));
+}
+
+#[test]
+fn a_window_with_the_apps_name_after_the_sessions_is_that_sessions() {
+	// it places its session, also one with no desktop yet
+	let mut t = tracker(vec![named(Tool::Claude, "a", "Alpha01", None), named(Tool::Claude, S, "Child", Some("D1"))]);
+	let front = window("Alpha01 — Claude", "D3");
+	assert!(t.place_by_windows(std::slice::from_ref(&front)));
+	assert_eq!(t.sessions["Claude:a"].desktop.as_deref(), Some("D3"));
+	// a prompt another session gets while it is in front was not typed there
+	t.apply(Tool::Claude, ev("UserPromptSubmit", 10), &[front], false);
+	assert_eq!(t.sessions[&key(Tool::Claude, S)].desktop.as_deref(), Some("D1"));
+	// and the refresh key does not take its session for closed
+	let mut t = tracker(vec![done(Tool::Claude, "a", "Alpha01", Some("D3")), done(Tool::Claude, "b", "Closed", Some("D3"))]);
+	assert_eq!(t.sweep(2_000, false, &[window("Alpha01 — Claude", "D3")], &[], None), vec!["Claude Closed"]);
 }
 
 /// A ChatGPT window showing the Codex thread `thread`.

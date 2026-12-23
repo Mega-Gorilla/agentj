@@ -12,9 +12,11 @@ use crate::win::window::WindowInfo;
 pub(super) const STALE_MS: u64 = 15 * 60 * 1000;
 /// Sessions with no event for this long are dropped.
 const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
-/// An automatic review takes seconds. A request open for longer than this is
-/// shown as waiting for the user after all: the thread may not be using the
-/// reviewer the config file names.
+/// An automatic review takes seconds. A request open for longer than this has
+/// been reviewed, if the thread is known to use the automatic reviewer
+/// (`Session::auto_review`): no event says so, but its call is running. If only
+/// the config file says so, it is shown as waiting for the user after all: the
+/// thread may not be using the reviewer the file names.
 pub(super) const REVIEW_OVERDUE_MS: u64 = 2 * 60 * 1000;
 /// Codex runs the calls of one batch at once, so they start and make their
 /// approval requests within moments of each other; the next batch only starts
@@ -131,12 +133,16 @@ pub struct Session {
 	/// that its name and desktop are still known if it is resumed.
 	#[serde(default)]
 	pub ended: Option<u64>,
+	/// Codex: whether the thread's approval requests go to the automatic
+	/// reviewer, as its transcript says; `None` = not known.
+	#[serde(default)]
+	pub auto_review: Option<bool>,
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
-	/// How far the transcript has been searched for a title.
+	/// How far the transcript has been read (see `names`): 0 = not yet.
 	#[serde(skip)]
-	pub title_offset: u64,
+	pub read_to: u64,
 }
 
 impl Session {
@@ -163,7 +169,8 @@ impl Session {
 			background: Vec::new(),
 			ended: None,
 			name_checked: 0,
-			title_offset: 0,
+			read_to: 0,
+			auto_review: None,
 		}
 	}
 
@@ -209,6 +216,8 @@ impl Session {
 		self.cwd.as_deref().and_then(|c| std::path::Path::new(c).file_name()).map(|n| n.to_string_lossy().into_owned())
 	}
 
+	/// Not while a request is open: the user is being asked, or its call is
+	/// running, and Codex, unlike Claude Code, says when it is interrupted.
 	pub fn is_stale(&self, now: u64) -> bool {
 		self.state == State::Working && self.asks.is_empty() && now.saturating_sub(self.last) > STALE_MS
 	}
@@ -218,14 +227,19 @@ impl Session {
 	}
 
 	/// The state to show and when it began. An open approval request wins
-	/// over whatever else the session is doing.
+	/// over whatever else the session is doing, unless the automatic reviewer
+	/// has had time to answer it (`REVIEW_OVERDUE_MS`). `codex_auto_review` is
+	/// what the config file says, for a thread that is not known to differ.
 	pub fn shown(&self, now: u64, codex_auto_review: bool) -> (State, u64) {
-		match self.asks.iter().map(|a| a.at).min() {
-			Some(at) if self.tool == Tool::Codex && codex_auto_review && now.saturating_sub(at) < REVIEW_OVERDUE_MS => {
-				(State::Reviewing, at)
-			}
-			Some(at) => (State::Permission, at),
-			None => (self.state, self.since),
+		let asked = || self.asks.iter().map(|a| a.at);
+		let (Some(first), Some(latest)) = (asked().min(), asked().max()) else { return (self.state, self.since) };
+		let in_review = |at: u64| now.saturating_sub(at) < REVIEW_OVERDUE_MS;
+		match self.auto_review {
+			_ if self.tool != Tool::Codex => (State::Permission, first),
+			Some(true) if in_review(latest) => (State::Reviewing, latest),
+			Some(true) => (self.state, self.since),
+			None if codex_auto_review && in_review(first) => (State::Reviewing, first),
+			Some(false) | None => (State::Permission, first),
 		}
 	}
 
