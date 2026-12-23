@@ -8,16 +8,30 @@ use std::path::{Component, Path, Prefix};
 
 use crate::paths;
 
-/// Whether `path`, which a hook event named, is a transcript in an agent's own
-/// folder (`home`). Anything that can reach the listener can name a path, and
-/// opening one on a network share, or a device, connects to it: so this goes
-/// by the path alone, and nothing else is opened.
-fn is_transcript(path: &Path, home: &Path) -> bool {
-	let (Some(path_parts), Some(home_parts)) = (parts(path), parts(home)) else { return false };
-	path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
-		&& home_parts.len() > 2
-		&& path_parts.len() > home_parts.len()
-		&& path_parts.starts_with(&home_parts)
+/// Whether to open `path`, which a hook event named: only a transcript in the
+/// folder an agent keeps them in (`folder`). Anything that can reach the
+/// listener can name a path, and opening one on a network share, or a device,
+/// connects to it. So it has to be in there by the path alone, and then not
+/// lead out again through a link, which is looked for from the folder down,
+/// never past one. The folder itself may be one: the user's own doing.
+fn may_open(path: &Path, folder: &Path) -> std::io::Result<bool> {
+	let Some(below) = depth_in(path, folder) else { return Ok(false) };
+	let on_the_way: Vec<_> = path.ancestors().take(below).collect();
+	for part in on_the_way.into_iter().rev() {
+		if std::fs::symlink_metadata(part)?.is_symlink() {
+			return Ok(false);
+		}
+	}
+	Ok(true)
+}
+
+/// How many levels below `folder` the transcript `path` is, by the paths
+/// alone. None when it is not in there, or not a transcript.
+fn depth_in(path: &Path, folder: &Path) -> Option<usize> {
+	let (path_parts, folder_parts) = (parts(path)?, parts(folder)?);
+	let inside = folder_parts.len() > 2 && path_parts.len() > folder_parts.len() && path_parts.starts_with(&folder_parts);
+	let transcript = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
+	(inside && transcript).then(|| path_parts.len() - folder_parts.len())
 }
 
 /// The parts of a full path, as Windows compares them: `C:\x` and `\\?\C:\X`
@@ -48,7 +62,7 @@ fn parts(path: &Path) -> Option<Vec<String>> {
 /// title can be anywhere in the file, so the first call reads all of it and
 /// later calls only what was added.
 pub fn claude_title(path: &Path, offset: u64) -> (Option<String>, u64) {
-	if !is_transcript(path, &paths::claude_home()) {
+	if !may_open(path, &paths::claude_home().join("projects")).unwrap_or(false) {
 		return (None, offset);
 	}
 	title_from(path, offset)
@@ -98,7 +112,7 @@ const TAIL_STEPS: [u64; 3] = [1 << 20, 8 << 20, 64 << 20];
 /// its transcript says: the automatic reviewer (`true`) or the user. `None` =
 /// it does not say; an error = it could not be read.
 pub fn codex_reviewer(path: &Path, turn: &str) -> std::io::Result<Option<bool>> {
-	if !is_transcript(path, &paths::codex_home()) {
+	if !may_open(path, &paths::codex_home().join("sessions"))? {
 		return Ok(None);
 	}
 	reviewer_from(path, turn, &TAIL_STEPS)
@@ -300,13 +314,13 @@ mod tests {
 	#[test]
 	fn only_a_transcript_in_the_agents_own_folder_is_opened() {
 		// by the path alone: nothing here is opened, or even there
-		let home = Path::new(r"C:\Users\me\.codex");
+		let folder = Path::new(r"C:\Users\me\.codex\sessions");
 		for path in [
 			r"C:\Users\me\.codex\sessions\2030\a.jsonl",
 			r"\\?\C:\Users\me\.codex\sessions\a.jsonl",
 			r"c:/users/ME/.codex/sessions/a.JSONL",
 		] {
-			assert!(is_transcript(Path::new(path), home), "{path}");
+			assert!(depth_in(Path::new(path), folder).is_some(), "{path}");
 		}
 		for path in [
 			r"\\server\share\a.jsonl",
@@ -315,31 +329,70 @@ mod tests {
 			r"//server/share/a.jsonl",
 			r"\\.\pipe\a.jsonl",
 			r"\\?\GLOBALROOT\Device\Mup\server\share\a.jsonl",
-			r"\\.\C:\Users\me\.codex\a.jsonl",
-			r"C:\Users\me\.codex\..\a.jsonl",
-			r"\\?\C:\Users\me\.codex\..\a.jsonl",
-			r"\\?\C:\Users\me\.codex\x/../../a.jsonl",
-			r"C:\Users\me\.codex-other\a.jsonl",
-			r"D:\Users\me\.codex\a.jsonl",
-			r"C:Users\me\.codex\a.jsonl",
-			r"\Users\me\.codex\a.jsonl",
+			r"\\.\C:\Users\me\.codex\sessions\a.jsonl",
+			r"C:\Users\me\.codex\sessions\..\a.jsonl",
+			r"\\?\C:\Users\me\.codex\sessions\..\a.jsonl",
+			r"\\?\C:\Users\me\.codex\sessions\x/../../a.jsonl",
+			r"C:\Users\me\.codex\sessions-other\a.jsonl",
+			r"D:\Users\me\.codex\sessions\a.jsonl",
+			r"C:Users\me\.codex\sessions\a.jsonl",
+			r"\Users\me\.codex\sessions\a.jsonl",
 			r"sessions\a.jsonl",
-			r"C:\Users\me\.codex\a.jsonl:stream.jsonl",
-			r"C:\Users\me\.codex\auth.json",
-			r"C:\Users\me\.codex",
+			r"C:\Users\me\.codex\sessions\a.jsonl:stream.jsonl",
+			r"C:\Users\me\.codex\sessions\auth.json",
+			r"C:\Users\me\.codex\sessions",
+			// next to it are files of repositories, links and all
+			r"C:\Users\me\.codex\worktrees\1\repo\a.jsonl",
+			r"C:\Users\me\.codex\a.jsonl",
 			"",
 		] {
-			assert!(!is_transcript(Path::new(path), home), "{path}");
+			assert!(!may_open(Path::new(path), folder).unwrap(), "{path}");
 			assert_eq!(codex_reviewer(Path::new(path), "t1").unwrap(), None, "{path}");
 			assert_eq!(claude_title(Path::new(path), 7), (None, 7), "{path}");
 		}
 		// a folder the user has put on a share is theirs to read
-		let share = Path::new(r"\\nas\home\codex");
-		assert!(is_transcript(Path::new(r"\\?\UNC\NAS\home\codex\sessions\a.jsonl"), share));
-		assert!(!is_transcript(Path::new(r"\\nas\other\codex\sessions\a.jsonl"), share));
+		let share = Path::new(r"\\nas\home\codex\sessions");
+		assert_eq!(depth_in(Path::new(r"\\?\UNC\NAS\home\codex\sessions\2030\a.jsonl"), share), Some(2));
+		assert_eq!(depth_in(Path::new(r"\\nas\other\codex\sessions\a.jsonl"), share), None);
 		// and with no folder to go by, nothing is opened
-		assert!(!is_transcript(Path::new(r"C:\a.jsonl"), Path::new("")));
-		assert!(!is_transcript(Path::new(r"C:\a.jsonl"), Path::new(r"C:\")));
+		assert_eq!(depth_in(Path::new(r"C:\a.jsonl"), Path::new("")), None);
+		assert_eq!(depth_in(Path::new(r"C:\a.jsonl"), Path::new(r"C:\")), None);
+	}
+
+	/// Make `link` a junction to `folder`, which needs no rights.
+	fn junction(folder: &Path, link: &Path) {
+		let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(folder).output().unwrap();
+		assert!(made.status.success(), "{made:?}");
+	}
+
+	#[test]
+	fn a_transcript_is_not_opened_through_a_link() {
+		let dir = paths::test_folder("links");
+		let (folder, outside) = (dir.join("sessions"), dir.join("outside"));
+		for made in [folder.join("2030"), outside.join("2030")] {
+			std::fs::create_dir_all(&made).unwrap();
+			std::fs::write(made.join("a.jsonl"), "").unwrap();
+		}
+		assert!(may_open(&folder.join(r"2030\a.jsonl"), &folder).unwrap());
+		// not there: that is not for good
+		assert!(may_open(&folder.join(r"2030\b.jsonl"), &folder).is_err());
+
+		// a folder on the way, next to the file or further up
+		junction(&outside, &folder.join("linked"));
+		junction(&outside.join("2030"), &folder.join(r"2030\linked"));
+		for path in [r"linked\2030\a.jsonl", r"2030\linked\a.jsonl", r"linked\not\there.jsonl"] {
+			assert!(!may_open(&folder.join(path), &folder).unwrap(), "{path}");
+		}
+		// the file itself
+		let link = folder.join(r"2030\link.jsonl");
+		if paths::link_made(&outside.join(r"2030\a.jsonl"), &link) {
+			assert!(!may_open(&link, &folder).unwrap());
+		}
+		// a user who keeps the whole folder elsewhere has linked it there
+		let moved = dir.join("moved");
+		junction(&folder, &moved);
+		assert!(may_open(&moved.join(r"2030\a.jsonl"), &moved).unwrap());
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]
