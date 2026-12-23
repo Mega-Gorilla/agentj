@@ -129,17 +129,14 @@ pub struct Session {
 	pub desktop_from: Evidence,
 	/// Handle of the window that placed it: the one its last prompt was typed
 	/// into, or its app window. Brought to the front when its key is pressed.
+	/// For Claude it may also be one that is only maybe its own
+	/// (`Tracker::note_windows`): that says nothing about its desktop.
 	#[serde(default)]
 	pub window: Option<isize>,
 	/// A prompt of this session was typed into `window`, as far as known since
 	/// we started: that it only has its name says less (`place_by_prompt`).
 	#[serde(skip)]
 	pub typed_in: bool,
-	/// Claude: a window titled just "Claude" that was the only one, when this
-	/// was the only session without a window of its name. It may be its own:
-	/// no evidence of a place, but the refresh key goes by it.
-	#[serde(skip)]
-	pub maybe_window: Option<isize>,
 	/// A prompt has been typed into this session since we started tracking
 	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
@@ -168,8 +165,8 @@ pub struct Session {
 	/// that its name and desktop are still known if it is resumed.
 	#[serde(default)]
 	pub ended: Option<u64>,
-	/// Claude: no window has had its name at some time since it ended. Until
-	/// then one that has may still be its own: it may only be hidden.
+	/// Claude: its window has been seen to be gone since it ended. Until then
+	/// one with its name may still be its own: it may only be hidden.
 	#[serde(skip)]
 	pub window_gone: bool,
 	/// When its name was last read from disk (see `names`).
@@ -197,7 +194,6 @@ impl Session {
 			desktop_from: Evidence::Unknown,
 			window: None,
 			typed_in: false,
-			maybe_window: None,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -233,15 +229,23 @@ impl Session {
 			return false;
 		}
 		self.desktop_from = evidence;
-		if window.hwnd != 0 && self.window != Some(window.hwnd) {
-			self.typed_in = false;
-			self.window = Some(window.hwnd);
-		}
+		self.note(window);
 		if self.desktop.as_deref() == Some(desktop) {
 			return false;
 		}
 		self.desktop = Some(desktop.to_owned());
 		true
+	}
+
+	/// Remember `window` as the one it is in, or may be. Returns whether that
+	/// is another one than before.
+	pub fn note(&mut self, window: &WindowInfo) -> bool {
+		let other = window.hwnd != 0 && self.window != Some(window.hwnd);
+		if other {
+			self.window = Some(window.hwnd);
+			self.typed_in = false;
+		}
+		other
 	}
 
 	/// Its name, or failing that its folder.

@@ -161,10 +161,11 @@ fn on_event(tool: Tool, mut event: Event) {
 		Vec::new()
 	};
 	let asks = tool == Tool::Codex && event.hook == Hook::PermissionRequest;
+	let desktops = crate::desktops::get().snapshot().ids;
 	let any = {
 		let mut tracker = tracker();
 		let read = read_late(&mut tracker);
-		tracker.apply(tool, event, &recent, auto_review()) || read
+		tracker.apply(tool, event, &recent, &desktops, auto_review()) || read
 	};
 	if any {
 		changed();
@@ -282,7 +283,7 @@ pub async fn maintain() {
 			any |= tracker.codex_names_read(&names, now);
 		}
 		any |= tracker.place_by_names(Tool::Claude, &windows, &desktops);
-		tracker.pair_untitled(&windows);
+		any |= tracker.note_windows(&windows, &desktops);
 	}
 	if any {
 		changed();
