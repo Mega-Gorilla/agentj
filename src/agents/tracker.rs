@@ -111,7 +111,7 @@ impl Tracker {
 			if session.transcript.as_ref() != Some(&path) {
 				// another file: how far the old one was read, and what was
 				// not found there, says nothing
-				session.read_to = 0;
+				session.title_offset = 0;
 				session.asks.iter_mut().for_each(|a| a.next_read = 0);
 			}
 			session.transcript = Some(path);
@@ -318,7 +318,7 @@ impl Tracker {
 			self.sessions.iter().filter(move |(_, s)| due(s))
 		};
 		NamesDue {
-			claude: due(Tool::Claude).filter_map(|(k, s)| Some((k.clone(), s.transcript.clone()?, s.read_to))).collect(),
+			claude: due(Tool::Claude).filter_map(|(k, s)| Some((k.clone(), s.transcript.clone()?, s.title_offset))).collect(),
 			codex: due(Tool::Codex).next().is_some(),
 		}
 	}
@@ -362,7 +362,7 @@ impl Tracker {
 	pub fn claude_title_read(&mut self, key: &str, path: &str, title: Option<String>, offset: u64, now: u64) -> bool {
 		let Some(s) = self.read_from(key, path) else { return false };
 		s.name_checked = now;
-		s.read_to = offset;
+		s.title_offset = offset;
 		if title.is_some() && title != s.name {
 			s.name = title;
 			return true;
