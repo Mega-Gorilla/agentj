@@ -131,6 +131,15 @@ pub struct Session {
 	/// into, or its app window. Brought to the front when its key is pressed.
 	#[serde(default)]
 	pub window: Option<isize>,
+	/// A prompt of this session was typed into `window`, as far as known since
+	/// we started: that it only has its name says less (`place_by_prompt`).
+	#[serde(skip)]
+	pub typed_in: bool,
+	/// Claude: a window titled just "Claude" that was the only one, when this
+	/// was the only session without a window of its name. It may be its own:
+	/// no evidence of a place, but the refresh key goes by it.
+	#[serde(skip)]
+	pub maybe_window: Option<isize>,
 	/// A prompt has been typed into this session since we started tracking
 	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
@@ -159,6 +168,10 @@ pub struct Session {
 	/// that its name and desktop are still known if it is resumed.
 	#[serde(default)]
 	pub ended: Option<u64>,
+	/// Claude: no window has had its name at some time since it ended. Until
+	/// then one that has may still be its own: it may only be hidden.
+	#[serde(skip)]
+	pub window_gone: bool,
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
@@ -183,6 +196,8 @@ impl Session {
 			desktop: None,
 			desktop_from: Evidence::Unknown,
 			window: None,
+			typed_in: false,
+			maybe_window: None,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -192,6 +207,7 @@ impl Session {
 			latest_start: 0,
 			background: Vec::new(),
 			ended: None,
+			window_gone: false,
 			name_checked: 0,
 			title_offset: 0,
 		}
@@ -200,6 +216,7 @@ impl Session {
 	/// The session is over as of `ts`; see `ended`.
 	pub fn end(&mut self, ts: u64) {
 		self.ended = Some(ts);
+		self.window_gone = false;
 		self.settle(ts);
 	}
 
@@ -216,7 +233,8 @@ impl Session {
 			return false;
 		}
 		self.desktop_from = evidence;
-		if window.hwnd != 0 {
+		if window.hwnd != 0 && self.window != Some(window.hwnd) {
+			self.typed_in = false;
 			self.window = Some(window.hwnd);
 		}
 		if self.desktop.as_deref() == Some(desktop) {

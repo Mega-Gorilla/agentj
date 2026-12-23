@@ -99,12 +99,12 @@ impl Tracker {
 		}
 
 		// A window titled with another of this tool's sessions is that
-		// session's, not this one's.
+		// session's, not this one's (`place_by_prompt`).
 		let others: Vec<(String, Option<isize>)> = self
 			.sessions
 			.iter()
 			.filter(|(k, s)| **k != key && s.tool == tool && s.ended.is_none())
-			.filter_map(|(_, s)| Some((s.name.clone()?, s.window)))
+			.filter_map(|(_, s)| Some((s.name.clone()?, s.window.filter(|_| s.typed_in))))
 			.collect();
 		let session = self.sessions.entry(key).or_insert_with(|| Session::new(tool, &event.session_id, event.ts));
 		if let Some(ended) = session.ended.take() {
@@ -176,7 +176,7 @@ impl Tracker {
 				let (mut window, mut by_parent, mut title) = (s.window, None, Some(s.label()));
 				let (desktop, placed_by) = if s.on_one_of(desktops) {
 					(s.desktop.clone(), s.desktop_from.label())
-				} else if let Some(desktop) = self.namesake_desktop(s) {
+				} else if let Some(desktop) = s.desktop.is_none().then(|| self.namesake_desktop(s)).flatten() {
 					(Some(desktop), "Claude namesake")
 				} else if let Some(parent) = self.placed_ancestor(s, desktops) {
 					window = parent.window;
@@ -268,14 +268,21 @@ impl Tracker {
 	/// - when windows with that name sit on different desktops;
 	/// - for a Claude session with no place recorded on any of `desktops`
 	///   (GUIDs of those there are now), when another has the same name: one
-	///   that another session started may well have no window at all.
+	///   that another session started may well have no window at all. Also
+	///   when that other one has ended, until its window has gone: one hidden
+	///   by hand still has it.
 	///
 	/// No Claude window titled just "Claude" is taken for that of a session
 	/// for want of another: a session whose place is not known is shown as
 	/// such, and a prompt says where it is.
 	pub fn place_by_names(&mut self, tool: Tool, windows: &[WindowInfo], desktops: &[String]) -> bool {
-		let names: Vec<String> =
-			self.sessions.values().filter(|s| s.tool == tool && s.ended.is_none()).filter_map(Session::title).collect();
+		if tool == Tool::Claude {
+			for s in self.sessions.values_mut().filter(|s| s.tool == tool && s.ended.is_some() && !s.window_gone) {
+				s.window_gone = !s.name.as_deref().is_some_and(|name| windows.iter().any(|w| is_titled(w, name)));
+			}
+		}
+		let named = |s: &&Session| s.tool == tool && (s.ended.is_none() || !s.window_gone);
+		let names: Vec<String> = self.sessions.values().filter(named).filter_map(Session::title).collect();
 		let shared = |s: &Session| s.title().is_some_and(|name| names.iter().filter(|n| **n == name).count() > 1);
 		let mut any = false;
 		for s in self.sessions.values_mut().filter(|s| s.tool == tool && s.ended.is_none()) {
@@ -293,6 +300,18 @@ impl Tracker {
 		any
 	}
 
+	/// With exactly one Claude window titled just "Claude", and exactly one
+	/// session that has no window of its name, the window may be that one's.
+	/// Noted for the refresh key (`sweep`), and for nothing else.
+	pub fn pair_untitled(&mut self, windows: &[WindowInfo]) {
+		let mut untitled = windows.iter().filter(|w| w.title == CLAUDE_APP_TITLE);
+		let has_window = |s: &Session| s.name.as_deref().is_some_and(|n| windows.iter().any(|w| is_titled(w, n)));
+		let mut without = self.sessions.values_mut().filter(|s| s.tool == Tool::Claude && s.visible() && !has_window(s));
+		if let (Some(window), None, Some(s), None) = (untitled.next(), untitled.next(), without.next(), without.next()) {
+			s.maybe_window = Some(window.hwnd);
+		}
+	}
+
 	/// Remove sessions that look closed, for the refresh key. Returns their
 	/// labels.
 	///
@@ -300,8 +319,7 @@ impl Tracker {
 	/// the user or are at work stay whatever the windows say. Of the rest:
 	/// - Claude goes when no window is titled with its name, and none titled
 	///   just "Claude" may be its own: one on its desktop, the one that placed
-	///   it, wherever that is now, or the only one, when it is the only
-	///   session without a window of its name.
+	///   it, wherever that is now, or one `pair_untitled` has noted.
 	/// - Codex goes when no ChatGPT window shows its thread (`codex_threads`,
 	///   read through UI Automation). When that could not be read, all that
 	///   is known is where the windows are (`codex`), and it goes when its
@@ -320,7 +338,6 @@ impl Tracker {
 	) -> Vec<String> {
 		let own = |s: &Session| s.name.as_deref().is_some_and(|n| claude.iter().any(|w| is_titled(w, n)));
 		let untitled: Vec<&WindowInfo> = claude.iter().filter(|w| w.title == CLAUDE_APP_TITLE).collect();
-		let windowless = self.sessions.values().filter(|s| s.tool == Tool::Claude && s.visible() && !own(s)).count();
 		let closed = |s: &Session| {
 			let state = s.shown(now, codex_auto_review).0;
 			let at_work = state.at_work() && !s.is_stale(now);
@@ -329,9 +346,12 @@ impl Tracker {
 			}
 			match s.tool {
 				Tool::Claude => {
-					let maybe = |w: &&WindowInfo| (s.desktop.is_some() && w.desktop == s.desktop) || s.window == Some(w.hwnd);
-					let only = untitled.len() == 1 && windowless == 1;
-					!own(s) && !only && !untitled.iter().any(maybe)
+					let maybe = |w: &&WindowInfo| {
+						(s.desktop.is_some() && w.desktop == s.desktop)
+							|| [s.window, s.maybe_window].contains(&Some(w.hwnd))
+							|| s.name.as_deref() == Some(CLAUDE_APP_TITLE)
+					};
+					!own(s) && !untitled.iter().any(maybe)
 				}
 				Tool::Codex => match (codex_threads, s.name.as_deref(), &s.desktop) {
 					(Some(threads), Some(name), _) => !threads.iter().any(|w| w.title == name),
@@ -473,9 +493,11 @@ impl Tracker {
 
 /// A prompt was sent: put the session on the desktop of the window it was
 /// most likely typed into, of those in front around then (`recent`). `others`
-/// are the names of the tool's other sessions, and the windows that placed
-/// them: a window titled with one of those names is that session's, but if
-/// this one has the same name, only when it is that very window.
+/// are the names of the tool's other sessions, and the windows their prompts
+/// were typed into: a window titled with one of those names is that session's,
+/// but if this one has the same name, only when it is that very window. That
+/// the other was put there by the name alone does not count: the window may be
+/// this one's.
 fn place_by_prompt(session: &mut Session, event: &Event, recent: &[WindowInfo], others: &[(String, Option<isize>)]) {
 	let tool = session.tool;
 	session.prompted = true;
@@ -502,7 +524,9 @@ fn place_by_prompt(session: &mut Session, event: &Event, recent: &[WindowInfo], 
 			log::info!("{tool:?} {label}: prompt held while busy or sent by Claude Code itself, desktop of {:?} not used", front.title)
 		}
 		(Some((desktop, evidence, window)), _) => {
-			if !session.place(window, evidence) && session.desktop.as_deref() != Some(desktop) {
+			let moved = session.place(window, evidence);
+			session.typed_in |= session.window == Some(window.hwnd);
+			if !moved && session.desktop.as_deref() != Some(desktop) {
 				log::info!(
 					"{tool:?} {label}: {:?} {:?} is weaker evidence than what placed it, desktop kept",
 					window.process,

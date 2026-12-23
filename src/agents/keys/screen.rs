@@ -205,8 +205,9 @@ pub struct Presses {
 	summary: HeldKeys<Showing>,
 	sessions: HeldKeys<Face>,
 	agents: HeldKeys<()>,
-	/// The other AI keys held down, and the screen each was part of then.
-	others: HashMap<String, Showing>,
+	/// The other AI keys held down: the device of each, and the screen it was
+	/// part of then.
+	others: HashMap<String, (String, Showing)>,
 }
 
 impl Presses {
@@ -241,14 +242,24 @@ impl Presses {
 		self.summary.up(device, key);
 	}
 
-	/// Another AI key went down, as part of screen `showing`.
-	pub fn other_down(&mut self, key: &str, showing: Showing) {
-		self.others.insert(key.to_owned(), showing);
+	/// Another AI key of `device` went down, as part of screen `showing`.
+	pub fn other_down(&mut self, device: &str, key: &str, showing: Showing) {
+		self.others.insert(key.to_owned(), (device.to_owned(), showing));
 	}
 
 	/// That key went up: the screen it was part of when it went down.
 	pub fn other_up(&mut self, key: &str) -> Option<Showing> {
-		self.others.remove(key)
+		self.others.remove(key).map(|(_, showing)| showing)
+	}
+
+	/// A screen has opened over the AI keys of `device` (`None`: of every
+	/// device): the presses of those under way are none of it, nor of what is
+	/// there once it has closed again.
+	pub fn covered(&mut self, device: Option<&str>) {
+		let uncovered = |on: &str| device.is_some_and(|d| d != on);
+		self.summary.0.retain(|on, _| uncovered(on));
+		self.sessions.0.retain(|on, _| uncovered(on));
+		self.others.retain(|_, (on, _)| uncovered(on));
 	}
 
 	/// AI Session key `key` of `device` went down, showing `face`, in place of

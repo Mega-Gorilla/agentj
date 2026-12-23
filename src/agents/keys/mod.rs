@@ -112,15 +112,17 @@ enum Released {
 	Hide(String),
 }
 
-/// The presses. What a press is still about, and what it does to the screen,
+/// The presses. One counts only on a key drawn for the screen that is open, and
+/// only as long as that stays open. What a press is still about, and what it does to the screen,
 /// are one step, under one lock: a profile that leaves the device meanwhile
 /// (`leave_session`, `leave_summary`) comes before it, and the press comes to
 /// nothing, or after it, and closes what it opened.
 impl Keys {
 	/// AI Session key `key` of `device` went down. Returns the press if it can
 	/// become a hold, for `hold_session`.
-	fn press_session(&mut self, device: &str, key: &str) -> Option<u64> {
-		let face = self.drawn.get(key).cloned().unwrap_or(Face::Empty);
+	fn press_session(&mut self, device: &str, key: &str, now: Instant) -> Option<u64> {
+		let on = self.screen.on(device, now);
+		let face = self.drawn.get(key).filter(|face| face.showing() == on).cloned().unwrap_or(Face::Empty);
 		let on_session = matches!(face, Face::Session { .. });
 		let press = self.presses.session_down(device, key, face);
 		on_session.then_some(press)
@@ -180,6 +182,7 @@ impl Keys {
 		let opened = self.screen.open_detail(device, id, now);
 		if opened {
 			self.lists.close(device);
+			self.presses.covered(Some(device));
 		}
 		opened
 	}
@@ -198,8 +201,8 @@ impl Keys {
 
 	/// The summary key `key` of `device` went down. Returns the press if it can
 	/// become a hold: not where it is dark.
-	fn press_summary(&mut self, device: &str, key: &str) -> Option<u64> {
-		let showing = self.others.get(key).cloned()?;
+	fn press_summary(&mut self, device: &str, key: &str, now: Instant) -> Option<u64> {
+		let showing = self.drawn_for(device, key, now)?;
 		let dark = matches!(showing, Showing::Detail(_));
 		let press = self.presses.summary_down(device, key, showing);
 		(!dark).then_some(press)
@@ -211,8 +214,16 @@ impl Keys {
 		let held = self.presses.summary_held(device, key, press);
 		if held {
 			self.screen.open_settings(now);
+			self.presses.covered(None);
 		}
 		held
+	}
+
+	/// The screen the summary, page or refresh key `key` of `device` was last
+	/// drawn for, if that is the one open there.
+	fn drawn_for(&mut self, device: &str, key: &str, now: Instant) -> Option<Showing> {
+		let on = self.screen.on(device, now);
+		self.others.get(key).filter(|showing| **showing == on).cloned()
 	}
 
 	/// It went up after a short press: the screen it is part of, now as when it
@@ -230,10 +241,10 @@ impl Keys {
 	}
 
 	/// A page or refresh key went down.
-	fn press_other(&mut self, key: &str) {
-		match self.others.get(key).cloned() {
-			Some(showing) => self.presses.other_down(key, showing),
-			None => _ = self.presses.other_up(key), // not drawn yet
+	fn press_other(&mut self, device: &str, key: &str, now: Instant) {
+		match self.drawn_for(device, key, now) {
+			Some(showing) => self.presses.other_down(device, key, showing),
+			None => _ = self.presses.other_up(key),
 		}
 	}
 
@@ -636,24 +647,24 @@ mod tests {
 		let mut keys = Keys::default();
 		// "?" when it went down, on a desktop when let go: its details, no jump
 		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: false });
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert_eq!(keys.release_session("A", "k", &found, now), Released::Opened(0));
 		// there too: Jump was dark when it went down
 		let jump = 5;
 		shows(&mut keys, "k", Face::Detail { id: id.clone(), does: detail::press(jump, lost[0].1) });
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert_eq!(keys.release_session("A", "k", &found, now), Released::Screen);
 		assert_eq!(keys.screen.on("A", now), Showing::Detail(id.clone())); // still open
 		// pressed again once it is lit, it goes there
 		shows(&mut keys, "k", Face::Detail { id: id.clone(), does: detail::press(jump, found[0].1) });
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert_eq!(keys.release_session("A", "k", &found, now), Released::Jump(0, 0));
 		assert_eq!(keys.screen.on("A", now), Showing::Sessions);
 		// and so does the session's own key; one that has gone since does nothing
 		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: true });
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert_eq!(keys.release_session("A", "k", &found, now), Released::Jump(0, 0));
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert_eq!(keys.release_session("A", "k", &[], now), Released::Nothing);
 	}
 
@@ -665,12 +676,12 @@ mod tests {
 		let mut keys = Keys::default();
 		// a key of the sessions, held while the detail screen opens
 		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: true });
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert!(keys.open_detail("A", &id, now));
 		assert_eq!(keys.release_session("A", "k", &sessions, now), Released::Nothing);
 		// Hide, held until the screen has closed by itself
 		shows(&mut keys, "k", Face::Detail { id: id.clone(), does: Some(DetailPress::Hide) });
-		keys.press_session("A", "k");
+		keys.press_session("A", "k", now);
 		assert_eq!(keys.release_session("A", "k", &sessions, now + IDLE * 2), Released::Nothing);
 	}
 
@@ -681,8 +692,8 @@ mod tests {
 			let mut keys = Keys::default();
 			assert!(keys.open_detail("A", "s", now));
 			draw_others(&mut keys, now);
-			assert_eq!(keys.press_summary("A", "sum"), None); // nor does holding it do anything
-			keys.press_other("refresh");
+			assert_eq!(keys.press_summary("A", "sum", now), None); // nor does holding it do anything
+			keys.press_other("A", "refresh", now);
 			let later = if by_itself {
 				now + IDLE * 2
 			} else {
@@ -693,11 +704,42 @@ mod tests {
 			assert_eq!(keys.release_other("A", "refresh", later), None);
 			// pressed again as part of the sessions, they do what they do there
 			draw_others(&mut keys, later);
-			assert!(keys.press_summary("A", "sum").is_some());
-			keys.press_other("refresh");
+			assert!(keys.press_summary("A", "sum", later).is_some());
+			keys.press_other("A", "refresh", later);
 			assert_eq!(keys.release_summary("A", "sum", later), Some(Showing::Sessions));
 			assert_eq!(keys.release_other("A", "refresh", later), Some(Showing::Sessions));
 		}
+	}
+
+	#[test]
+	fn a_press_is_over_once_a_screen_has_opened_and_closed_again() {
+		let now = Instant::now();
+		let sessions = sample(Some(0));
+		let id = sessions[0].0.id.clone();
+		let mut keys = Keys::default();
+		draw_others(&mut keys, now);
+		// the refresh key of A and one of B held, while a session's details
+		// open on A and are closed again
+		let b = Showing::Sessions;
+		keys.others.insert("b".to_owned(), b.clone());
+		keys.press_other("A", "refresh", now);
+		keys.press_other("B", "b", now);
+		assert!(keys.press_summary("A", "sum", now).is_some());
+		assert!(keys.open_detail("A", &id, now));
+		// (a key still drawn for the sessions does nothing meanwhile)
+		shows(&mut keys, "k", Face::Session { id: id.clone(), placed: true });
+		assert_eq!((keys.press_session("A", "k", now), keys.press_summary("A", "sum", now)), (None, None));
+		keys.screen = Screen::Keys;
+		assert_eq!(keys.release_other("A", "refresh", now), None);
+		assert_eq!(keys.release_summary("A", "sum", now), None);
+		assert_eq!(keys.release_session("A", "k", &sessions, now), Released::Nothing);
+		assert_eq!(keys.release_other("B", "b", now), Some(b)); // not its screen
+		// the settings screen is on every device
+		let held = keys.press_summary("A", "sum", now).unwrap();
+		keys.press_other("B", "b", now);
+		assert!(keys.hold_summary("A", "sum", held, now));
+		keys.screen = Screen::Keys;
+		assert_eq!((keys.release_other("B", "b", now), keys.release_summary("A", "sum", now)), (None, None));
 	}
 
 	#[test]
@@ -709,7 +751,7 @@ mod tests {
 		draw_others(&mut keys, now);
 		let press = |keys: &mut Keys| {
 			shows(keys, "k", Face::Session { id: id.clone(), placed: true });
-			keys.press_session("A", "k").unwrap()
+			keys.press_session("A", "k", now).unwrap()
 		};
 		// it leaves before the hold: nothing opens
 		let held = press(&mut keys);
@@ -731,7 +773,7 @@ mod tests {
 		draw_others(&mut keys, now + IDLE * 2);
 		keys.screen = Screen::Keys;
 		draw_others(&mut keys, now);
-		let held = keys.press_summary("A", "sum").unwrap();
+		let held = keys.press_summary("A", "sum", now).unwrap();
 		keys.leave_summary("A", "sum");
 		assert!(!keys.hold_summary("A", "sum", held, now));
 		assert_eq!(keys.screen.on("A", now), Showing::Sessions);

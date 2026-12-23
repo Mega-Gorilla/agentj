@@ -39,9 +39,13 @@ pub fn typed_from(tool: Tool, process: &str) -> Option<Evidence> {
 }
 
 /// Whether `window` is titled with the session name `name`, alone or, for the
-/// Claude app, with the app's own name after it (`CLAUDE_TITLE_END`).
+/// Claude app, with the app's own name after it (`CLAUDE_TITLE_END`). A Claude
+/// window titled just "Claude" names no session, not even one of that name.
 pub fn is_titled(window: &WindowInfo, name: &str) -> bool {
 	let claude = || own_apps(Tool::Claude).iter().any(|p| p.eq_ignore_ascii_case(&window.process));
+	if window.title == CLAUDE_APP_TITLE && claude() {
+		return false;
+	}
 	window.title == name || (window.title.strip_suffix(CLAUDE_TITLE_END) == Some(name) && claude())
 }
 
@@ -174,6 +178,8 @@ mod tests {
 		assert!(!is_titled(&window("alpha — Claude", "D1"), "beta"));
 		assert!(!is_titled(&window("alpha two — Claude", "D1"), "alpha"));
 		assert!(!is_titled(&window(CLAUDE_APP_TITLE, "D1"), ""));
+		assert!(!is_titled(&window(CLAUDE_APP_TITLE, "D1"), "Claude"));
+		assert!(is_titled(&window("Claude — Claude", "D1"), "Claude"));
 		// only the Claude app does that
 		assert!(!is_titled(&terminal("alpha — Claude", "D1"), "alpha"));
 		// and a jump finds the window by it

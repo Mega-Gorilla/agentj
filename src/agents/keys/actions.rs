@@ -63,7 +63,7 @@ impl Action for AgentAction {
 	/// is about what the key shows now: that may change before it is let go.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
-		let Some(press) = keys().press_session(&device, &key) else { return Ok(()) };
+		let Some(press) = keys().press_session(&device, &key, Instant::now()) else { return Ok(()) };
 		tokio::spawn(async move {
 			tokio::time::sleep(LONG_PRESS).await;
 			let sessions = agent_view(&desktops::get().snapshot());
@@ -113,7 +113,7 @@ key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
 	type Settings = serde_json::Value;
 
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		keys().press_other(&instance.instance_id);
+		keys().press_other(&instance.device_id, &instance.instance_id, Instant::now());
 		Ok(())
 	}
 
@@ -152,7 +152,7 @@ key_action!(RefreshAction {
 	/// On a device showing a held Desktop Agents key's list, it is Close.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		crate::deck::list_key_down(&instance.device_id, &instance.instance_id, None);
-		keys().press_other(&instance.instance_id);
+		keys().press_other(&instance.device_id, &instance.instance_id, Instant::now());
 		Ok(())
 	}
 
@@ -205,7 +205,7 @@ impl Action for AgentsSummaryAction {
 	/// for the release). Not while the detail screen is open: then it is dark.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
-		let Some(press) = keys().press_summary(&device, &key) else { return Ok(()) };
+		let Some(press) = keys().press_summary(&device, &key, Instant::now()) else { return Ok(()) };
 		tokio::spawn(async move {
 			tokio::time::sleep(LONG_PRESS).await;
 			if !keys().hold_summary(&device, &key, press, Instant::now()) {

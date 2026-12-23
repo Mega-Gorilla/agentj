@@ -559,6 +559,19 @@ fn an_untitled_window_places_no_session() {
 }
 
 #[test]
+fn a_session_named_claude_is_not_placed_by_an_untitled_window() {
+	let mut t = tracker(vec![named(Tool::Claude, "p", "parent", Some("D1")), child("Claude", "p", None)]);
+	assert!(!place(&mut t, &[window(CLAUDE_APP_TITLE, "D2")]));
+	assert_eq!(shown(&t, "Claude").by_parent.as_deref(), Some("parent"));
+	// the app may say that it is that session's
+	assert!(place(&mut t, &[window("Claude — Claude", "D3")]));
+	assert_eq!(shown(&t, "Claude").desktop.as_deref(), Some("D3"));
+	// the refresh key does not take it for closed while there is one
+	let mut t = tracker(vec![done(Tool::Claude, "a", "Claude", Some("D1")), done(Tool::Claude, "b", "Closed", Some("D1"))]);
+	assert_eq!(t.sweep(2_000, false, &[window(CLAUDE_APP_TITLE, "D2")], &[], None), vec!["Claude Closed"]);
+}
+
+#[test]
 fn a_window_whose_name_two_sessions_have_places_only_one_already_placed() {
 	// "b" is on no known desktop, or on one that is gone: the window may well
 	// be the other's
@@ -567,10 +580,16 @@ fn a_window_whose_name_two_sessions_have_places_only_one_already_placed() {
 		assert!(place(&mut t, &[at(5, window("Alpha01", "D3"))])); // it has moved
 		assert_eq!((t.sessions["Claude:a"].desktop.as_deref(), t.sessions["Claude:a"].window), (Some("D3"), Some(5)));
 		assert_eq!((t.sessions["Claude:b"].desktop.as_deref(), t.sessions["Claude:b"].window), (before, None));
-		// once the other has ended, nobody else has that name
-		t.sessions.get_mut("Claude:a").unwrap().end(5);
-		assert!(place(&mut t, &[at(5, window("Alpha01", "D3"))]));
-		assert_eq!(t.sessions["Claude:b"].desktop.as_deref(), Some("D3"));
+		// hidden by hand, the other still has its window
+		assert!(t.hide("Claude:a", 5).is_some());
+		for _ in 0..2 {
+			assert!(!place(&mut t, &[at(5, window("Alpha01", "D3"))]));
+			assert_eq!(t.sessions["Claude:b"].desktop.as_deref(), before);
+		}
+		// once that has gone, one of that name is of the only one left
+		assert!(!place(&mut t, &[]));
+		assert!(place(&mut t, &[at(6, window("Alpha01", "D4"))]));
+		assert_eq!(t.sessions["Claude:b"].desktop.as_deref(), Some("D4"));
 	}
 }
 
@@ -578,14 +597,20 @@ fn a_window_whose_name_two_sessions_have_places_only_one_already_placed() {
 fn a_prompt_places_a_session_whose_name_another_one_has() {
 	let prompt = |ts| ev("UserPromptSubmit", ts);
 	let id = key(Tool::Claude, S);
-	let other = Session { window: Some(5), ..named(Tool::Claude, "a", "Alpha01", Some("D2")) };
-	let mut t = tracker(vec![other, named(Tool::Claude, S, "Alpha01", None)]);
-	// the window that placed the other one is that one's
+	let mut t = tracker(vec![named(Tool::Claude, "a", "Alpha01", None), named(Tool::Claude, S, "Alpha01", None)]);
+	// the window a prompt of the other one was typed into is that one's
+	let first = Event { session_id: "a".to_owned(), ..prompt(5) };
+	t.apply(Tool::Claude, first, &[at(5, window("Alpha01", "D2"))], false);
+	assert_eq!(t.sessions["Claude:a"].desktop.as_deref(), Some("D2"));
 	t.apply(Tool::Claude, prompt(10), &[at(5, window("Alpha01", "D2"))], false);
 	assert_eq!(t.sessions[&id].desktop, None);
 	t.apply(Tool::Claude, ev("Stop", 20), &[], false);
-	// another window of that name is its own
-	t.apply(Tool::Claude, prompt(30), &[at(6, window("Alpha01", "D4"))], false);
+	// another window of that name is its own, also when the other one, whose
+	// window shows something else by now, has been put there by the name
+	let own = [at(5, window("Something", "D2")), at(6, window("Alpha01", "D4"))];
+	place(&mut t, &own);
+	assert_eq!((t.sessions["Claude:a"].window, t.sessions[&id].desktop.as_deref()), (Some(6), None));
+	t.apply(Tool::Claude, prompt(30), &own[1..], false);
 	assert_eq!((t.sessions[&id].desktop.as_deref(), t.sessions[&id].window), (Some("D4"), Some(6)));
 }
 
@@ -663,6 +688,16 @@ fn codex_borrows_the_same_named_claude_desktop() {
 }
 
 #[test]
+fn codex_borrows_no_desktop_in_place_of_one_that_is_gone() {
+	let desktop = |own: Option<&str>| {
+		let t = tracker(vec![named(Tool::Codex, "x", "Alpha01", own), named(Tool::Claude, "a", "Alpha01", Some("D3"))]);
+		views(&t, 0, false).into_iter().find(|v| v.tool == Tool::Codex).unwrap().desktop
+	};
+	assert_eq!(desktop(None).as_deref(), Some("D3"));
+	assert_eq!(desktop(Some("gone")).as_deref(), Some("gone"));
+}
+
+#[test]
 fn no_desktop_when_namesakes_disagree_or_are_missing() {
 	let codex = named(Tool::Codex, "x", "Alpha01", None);
 	let split = tracker(vec![named(Tool::Claude, "a", "Alpha01", Some("D3")), named(Tool::Claude, "b", "Alpha01", Some("D5"))]);
@@ -699,7 +734,12 @@ fn refresh_removes_claude_sessions_whose_window_is_gone() {
 #[test]
 fn refresh_keeps_claude_sessions_an_untitled_window_may_be_of() {
 	let untitled = |desktop| at(5, window(CLAUDE_APP_TITLE, desktop));
-	let two = |t: &mut Tracker, claude: &[WindowInfo]| t.sweep(2_000, false, claude, &[], None);
+	// as the refresh key does: the periodic check, then the sweep
+	let two = |t: &mut Tracker, claude: &[WindowInfo]| {
+		place(t, claude);
+		t.pair_untitled(claude);
+		t.sweep(2_000, false, claude, &[], None)
+	};
 	// the window that placed it has moved to another desktop
 	let placed = Session { window: Some(5), ..done(Tool::Claude, "a", "Deck", Some("D1")) };
 	let mut t = tracker(vec![placed.clone(), done(Tool::Claude, "b", "Closed", Some("D4"))]);
@@ -711,8 +751,12 @@ fn refresh_keeps_claude_sessions_an_untitled_window_may_be_of() {
 	// other session is without one, though that does not place it
 	let mut t = tracker(vec![done(Tool::Claude, "a", "Deck", None), done(Tool::Claude, "b", "Alpha01", Some("D1"))]);
 	assert!(two(&mut t, &[untitled("D3"), window("Alpha01", "D1")]).is_empty());
-	assert_eq!(t.sessions["Claude:a"].desktop, None);
-	assert_eq!(two(&mut t, &[untitled("D3")]).len(), 2);
+	assert_eq!((t.sessions["Claude:a"].desktop.as_deref(), t.sessions["Claude:a"].window), (None, None));
+	// and it stays so when another one without a window comes later, and
+	// goes when that window does
+	t.sessions.insert("Claude:c".to_owned(), done(Tool::Claude, "c", "Child", None));
+	assert_eq!(two(&mut t, &[untitled("D3"), window("Alpha01", "D1")]), vec!["Claude Child"]);
+	assert_eq!(two(&mut t, &[at(8, window(CLAUDE_APP_TITLE, "D3")), at(9, window(CLAUDE_APP_TITLE, "D3"))]).len(), 2);
 }
 
 #[test]

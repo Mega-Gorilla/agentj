@@ -282,6 +282,7 @@ pub async fn maintain() {
 			any |= tracker.codex_names_read(&names, now);
 		}
 		any |= tracker.place_by_names(Tool::Claude, &windows, &desktops);
+		tracker.pair_untitled(&windows);
 	}
 	if any {
 		changed();
