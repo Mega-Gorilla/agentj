@@ -11,7 +11,7 @@ use crate::win::window::WindowInfo;
 /// (Claude Code has no hook for Esc / interrupt).
 pub(super) const STALE_MS: u64 = 15 * 60 * 1000;
 /// Sessions with no event for this long are dropped.
-const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
+pub(super) const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
 /// An automatic review takes seconds. A request open for longer than this has
 /// been reviewed, if it is known to go to the automatic reviewer: no event says
 /// so, but its call is running. If only the config file says so, it is shown as
@@ -129,8 +129,6 @@ pub struct Session {
 	pub desktop_from: Evidence,
 	/// Handle of the window that placed it: the one its last prompt was typed
 	/// into, or its app window. Brought to the front when its key is pressed.
-	/// For Claude it may also be one that is only maybe its own
-	/// (`Tracker::note_windows`): that says nothing about its desktop.
 	#[serde(default)]
 	pub window: Option<isize>,
 	/// A prompt of this session was typed into `window`, as far as known since
@@ -165,10 +163,6 @@ pub struct Session {
 	/// that its name and desktop are still known if it is resumed.
 	#[serde(default)]
 	pub ended: Option<u64>,
-	/// Claude: its window has been seen to be gone since it ended. Until then
-	/// one with its name may still be its own: it may only be hidden.
-	#[serde(skip)]
-	pub window_gone: bool,
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
@@ -203,7 +197,6 @@ impl Session {
 			latest_start: 0,
 			background: Vec::new(),
 			ended: None,
-			window_gone: false,
 			name_checked: 0,
 			title_offset: 0,
 		}
@@ -212,7 +205,6 @@ impl Session {
 	/// The session is over as of `ts`; see `ended`.
 	pub fn end(&mut self, ts: u64) {
 		self.ended = Some(ts);
-		self.window_gone = false;
 		self.settle(ts);
 	}
 
@@ -229,23 +221,15 @@ impl Session {
 			return false;
 		}
 		self.desktop_from = evidence;
-		self.note(window);
+		if window.hwnd != 0 && self.window != Some(window.hwnd) {
+			self.window = Some(window.hwnd);
+			self.typed_in = false;
+		}
 		if self.desktop.as_deref() == Some(desktop) {
 			return false;
 		}
 		self.desktop = Some(desktop.to_owned());
 		true
-	}
-
-	/// Remember `window` as the one it is in, or may be. Returns whether that
-	/// is another one than before.
-	pub fn note(&mut self, window: &WindowInfo) -> bool {
-		let other = window.hwnd != 0 && self.window != Some(window.hwnd);
-		if other {
-			self.window = Some(window.hwnd);
-			self.typed_in = false;
-		}
-		other
 	}
 
 	/// Its name, or failing that its folder.

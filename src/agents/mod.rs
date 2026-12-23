@@ -228,7 +228,7 @@ pub async fn sweep() -> usize {
 	let (placed, gone) = {
 		let mut tracker = tracker();
 		let placed = tracker.place_by_names(Tool::Codex, &threads, &desktops);
-		(placed, tracker.sweep(now_ms(), auto_review(), &claude, &codex, threads_known.then_some(threads.as_slice())))
+		(placed, tracker.sweep(now_ms(), auto_review(), &desktops, &claude, &codex, threads_known.then_some(threads.as_slice())))
 	};
 	for label in &gone {
 		log::info!("{label}: looks closed, removed");
@@ -283,7 +283,6 @@ pub async fn maintain() {
 			any |= tracker.codex_names_read(&names, now);
 		}
 		any |= tracker.place_by_names(Tool::Claude, &windows, &desktops);
-		any |= tracker.note_windows(&windows, &desktops);
 	}
 	if any {
 		changed();

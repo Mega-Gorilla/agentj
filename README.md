@@ -141,6 +141,10 @@ waiting for you always stay. A session you run in a terminal (Claude Code or Cod
 while it is open, unless it is working or waiting. It comes back with its next event, but an answer you have not read
 yet is no longer shown until then.
 
+A Claude window titled just "Claude" does not say which session it shows. While one is open, Refresh keeps the Claude
+sessions it may belong to: those with a "?" in the desktop number, and those on that window's desktop. So one that was
+closed may stay; hold its key and press **Hide**.
+
 ### 4. Check it works
 
 Send a prompt in Claude Code or Codex. Within a moment its key shows the session's name and **Working**, then

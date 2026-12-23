@@ -39,13 +39,9 @@ pub fn typed_from(tool: Tool, process: &str) -> Option<Evidence> {
 }
 
 /// Whether `window` is titled with the session name `name`, alone or, for the
-/// Claude app, with the app's own name after it (`CLAUDE_TITLE_END`). A Claude
-/// window titled just "Claude" names no session, not even one of that name.
+/// Claude app, with the app's own name after it (`CLAUDE_TITLE_END`).
 pub fn is_titled(window: &WindowInfo, name: &str) -> bool {
 	let claude = || own_apps(Tool::Claude).iter().any(|p| p.eq_ignore_ascii_case(&window.process));
-	if window.title == CLAUDE_APP_TITLE && claude() {
-		return false;
-	}
 	window.title == name || (window.title.strip_suffix(CLAUDE_TITLE_END) == Some(name) && claude())
 }
 
@@ -94,17 +90,19 @@ pub fn chatgpt_threads() -> Vec<WindowInfo> {
 /// When its place is that of the session that started it (`View::by_parent`),
 /// it is that one's window that is looked for, by its name and handle, and no
 /// other will do: a window titled with the session's own name would have
-/// placed it, were it known to be its own (`Tracker::place_by_names`).
+/// placed it, were it known to be its own (`Tracker::place_by_names`). Nor
+/// will one titled just "Claude" do by that name, if that is the name.
 ///
 /// Only windows on `desktop` count: the jump is there.
-fn pick_window(view: &View, desktop: &str, remembered: Option<&WindowInfo>, windows: &[WindowInfo]) -> Option<isize> {
+pub(super) fn pick_window(view: &View, desktop: &str, remembered: Option<&WindowInfo>, windows: &[WindowInfo]) -> Option<isize> {
 	let here = |w: &&WindowInfo| w.desktop.as_deref() == Some(desktop);
 	let untitled = || windows.iter().filter(here).find(|w| w.title == CLAUDE_APP_TITLE);
-	let titled = |name: &str| windows.iter().filter(here).find(|w| is_titled(w, name));
+	let guess = view.by_parent.is_some();
+	let titled = |name: &str| windows.iter().filter(here).find(|w| is_titled(w, name) && !(guess && w.title == CLAUDE_APP_TITLE));
 	let known =
 		view.title.as_deref().and_then(titled).or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()));
 	let any = || if view.tool == Tool::Claude { untitled() } else { None }.or_else(|| windows.iter().find(here));
-	known.or_else(|| if view.by_parent.is_none() { any() } else { None }).map(|w| w.hwnd)
+	known.or_else(|| if guess { None } else { any() }).map(|w| w.hwnd)
 }
 
 /// Bring the session's window to the front, once its desktop is showing.
@@ -178,8 +176,6 @@ mod tests {
 		assert!(!is_titled(&window("alpha — Claude", "D1"), "beta"));
 		assert!(!is_titled(&window("alpha two — Claude", "D1"), "alpha"));
 		assert!(!is_titled(&window(CLAUDE_APP_TITLE, "D1"), ""));
-		assert!(!is_titled(&window(CLAUDE_APP_TITLE, "D1"), "Claude"));
-		assert!(is_titled(&window("Claude — Claude", "D1"), "Claude"));
 		// only the Claude app does that
 		assert!(!is_titled(&terminal("alpha — Claude", "D1"), "alpha"));
 		// and a jump finds the window by it
@@ -210,6 +206,14 @@ mod tests {
 		assert_eq!(pick_window(&view, "D2", Some(&windows[1]), &windows), Some(6));
 		// and that has closed, or was never seen: no other is brought instead
 		assert_eq!(pick_window(&view, "D2", None, &windows), None);
+		// a parent called "Claude": any window may be titled just that
+		let view = View { title: Some(CLAUDE_APP_TITLE.to_owned()), ..view };
+		let windows = [at(5, window(CLAUDE_APP_TITLE, "D2")), at(6, window("Claude — Claude", "D2"))];
+		let remembered = at(9, terminal("~", "D2"));
+		assert_eq!(pick_window(&view, "D2", Some(&remembered), &windows), Some(6));
+		assert_eq!(pick_window(&view, "D2", Some(&remembered), &windows[..1]), Some(9));
+		assert_eq!(pick_window(&view, "D2", Some(&windows[0]), &windows[..1]), Some(5));
+		assert_eq!(pick_window(&view, "D2", None, &windows[..1]), None);
 	}
 
 	#[test]
