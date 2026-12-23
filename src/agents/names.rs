@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Component, Path, Prefix};
 
-use super::session::TurnReviewer;
 use crate::paths;
 
 /// What a part of a Claude Code transcript says.
@@ -127,83 +126,68 @@ fn each_line(file: &std::fs::File, mut offset: u64, mut read: impl FnMut(&[u8]))
 	}
 }
 
-/// What a Codex transcript says of its newest turn.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Reviewer {
-	/// Who answers its approval requests.
-	Of(TurnReviewer),
-	/// It does not say, or could not be read.
-	Unknown,
-}
-
-/// How much of the end of a Codex transcript is searched the first time, one
-/// step after the other. Long threads grow to hundreds of MB, and each turn
-/// says again who reviews, so the end is enough; a turn longer than the last
-/// step leaves it unknown until the next one.
+/// How much of the end of a Codex transcript is searched for a turn, one step
+/// after the other. Long threads grow to hundreds of MB, and a turn at work
+/// began near the end; one that began before the last step is not found.
 const TAIL_STEPS: [u64; 3] = [1 << 20, 8 << 20, 64 << 20];
 
-/// Who reviews a Codex thread's approval requests, as the newest turn in its
-/// transcript from byte `offset` on says, and the offset to carry on from.
-/// 0 = not read before: only the end is searched. `None` = no turn has started
-/// since `offset`, so that what was read before still holds.
-pub fn codex_reviewer(path: &Path, offset: u64) -> (Option<Reviewer>, u64) {
-	// what cannot be read may hold a new turn: searched from the end next time
-	let unread = (Some(Reviewer::Unknown), 0);
+/// Who reviews the approval requests of the turn `turn` of a Codex thread, as
+/// its transcript says: the automatic reviewer (`true`) or the user. `None` =
+/// it does not say; an error = it could not be read.
+pub fn codex_reviewer(path: &Path, turn: &str) -> std::io::Result<Option<bool>> {
 	if !is_transcript(path, &paths::codex_home()) {
-		return unread;
+		return Ok(None);
 	}
-	reviewer_from(path, offset, &TAIL_STEPS).unwrap_or(unread)
+	reviewer_from(path, turn, &TAIL_STEPS)
 }
 
-fn reviewer_from(path: &Path, offset: u64, steps: &[u64]) -> std::io::Result<(Option<Reviewer>, u64)> {
+fn reviewer_from(path: &Path, turn: &str, steps: &[u64]) -> std::io::Result<Option<bool>> {
 	let file = std::fs::File::open(path)?;
 	let len = file.metadata()?.len();
-	if offset > 0 && offset <= len {
-		let mut found = None;
-		let end = each_line(&file, offset, |line| found = turn_reviewer(line).or(found.take()))?;
-		return Ok((found, end));
-	}
-	let mut end = 0;
 	for step in steps {
 		// from inside a line, most likely: what is left of that one is skipped
 		let from = len.saturating_sub(*step).saturating_sub(1);
 		let (mut found, mut whole) = (None, from == 0);
-		end = each_line(&file, from, |line| {
+		each_line(&file, from, |line| {
 			if whole {
-				found = turn_reviewer(line).or(found.take());
+				found = turn_reviewer(line, turn).or(found);
 			}
 			whole = true;
 		})?;
-		if found.is_some() {
-			return Ok((found, end));
+		if let Some(reviewer) = found {
+			return Ok(reviewer);
 		}
 		if from == 0 {
 			break;
 		}
 	}
-	Ok((Some(Reviewer::Unknown), end))
+	Ok(None)
 }
 
-/// If a line of a Codex transcript starts a turn: who reviews its approval
-/// requests.
-fn turn_reviewer(line: &[u8]) -> Option<Reviewer> {
+/// If a line of a Codex transcript is about the turn `turn`, or may be, who it
+/// says reviews that turn's approval requests: `Some(None)` = it does not say.
+/// Codex writes such a line at the start of a turn, sometimes again later on.
+fn turn_reviewer(line: &[u8], turn: &str) -> Option<Option<bool>> {
 	// the type comes first; most lines are long and of other types
 	let start = &line[..line.len().min(256)];
 	if !start.windows(14).any(|w| w == b"\"turn_context\"") {
 		return None;
 	}
-	let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else { return Some(Reviewer::Unknown) };
+	let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else { return Some(None) };
 	if value.get("type").and_then(|t| t.as_str()) != Some("turn_context") {
 		return None;
 	}
 	let field = |name: &str| value.get("payload").and_then(|p| p.get(name)).and_then(|v| v.as_str());
-	let auto = match field("approvals_reviewer") {
-		Some(name) if is_auto_reviewer(name) => true,
-		Some("user") => false,
-		_ => return Some(Reviewer::Unknown),
-	};
-	let Some(turn) = field("turn_id") else { return Some(Reviewer::Unknown) };
-	Some(Reviewer::Of(TurnReviewer { turn: turn.to_owned(), auto }))
+	match field("turn_id") {
+		Some(id) if id != turn => return None,
+		Some(_) => {}
+		None => return Some(None),
+	}
+	Some(match field("approvals_reviewer") {
+		Some(name) if is_auto_reviewer(name) => Some(true),
+		Some("user") => Some(false),
+		_ => None,
+	})
 }
 
 /// Whether a value of Codex's `approvals_reviewer` is the automatic reviewer
@@ -299,15 +283,11 @@ mod tests {
 		)
 	}
 
-	fn of(turn: &str, auto: bool) -> Option<Reviewer> {
-		Some(Reviewer::Of(TurnReviewer { turn: turn.to_owned(), auto }))
-	}
-
 	/// One that only talks about it.
 	const OTHER: &str = "{\"type\":\"response_item\",\"payload\":{\"text\":\"turn_context\",\"approvals_reviewer\":\"user\"}}\n";
 
-	fn read(path: &Path, offset: u64, steps: &[u64]) -> (Option<Reviewer>, u64) {
-		reviewer_from(path, offset, steps).unwrap()
+	fn read(path: &Path, turn: &str, steps: &[u64]) -> Option<bool> {
+		reviewer_from(path, turn, steps).unwrap()
 	}
 
 	#[test]
@@ -346,53 +326,51 @@ mod tests {
 	}
 
 	#[test]
-	fn the_newest_turn_says_who_reviews_a_codex_threads_requests() {
+	fn a_codex_transcript_says_who_reviews_the_requests_of_a_turn() {
 		let dir = crate::paths::test_folder("reviewer");
 		let path = dir.join("rollout.jsonl");
 		let auto = turn("t2", "\"auto_review\"");
 		let text = [&turn("t1", "\"user\""), OTHER, &auto, OTHER, OTHER].concat();
 		std::fs::write(&path, &text).unwrap();
-		let end = text.len() as u64;
-		assert_eq!(read(&path, 0, &TAIL_STEPS), (of("t2", true), end));
+		assert_eq!(read(&path, "t1", &TAIL_STEPS), Some(false));
+		assert_eq!(read(&path, "t2", &TAIL_STEPS), Some(true));
+		// what it says of other turns says nothing of this one
+		assert_eq!(read(&path, "t3", &TAIL_STEPS), None);
 
-		// the end is searched further back only until a turn is found
+		// the end is searched further back only until the turn is found
 		let from_last = (auto.len() + 2 * OTHER.len()) as u64;
-		assert_eq!(read(&path, 0, &[10, from_last - 1]), (Some(Reviewer::Unknown), end));
-		assert_eq!(read(&path, 0, &[10, from_last]), (of("t2", true), end));
+		assert_eq!(read(&path, "t2", &[10, from_last - 1]), None);
+		assert_eq!(read(&path, "t2", &[10, from_last]), Some(true));
+		assert_eq!(read(&path, "t1", &[10, from_last]), None);
 
-		// later calls read only what was added; a half-written line waits
-		assert_eq!(read(&path, end, &TAIL_STEPS), (None, end));
-		let more = turn("t3", "\"user\"");
-		std::fs::write(&path, format!("{text}{more}{}", auto.trim_end())).unwrap();
-		assert_eq!(read(&path, end, &TAIL_STEPS), (of("t3", false), end + more.len() as u64));
-
-		// a file replaced by a shorter one is searched again
-		std::fs::write(&path, turn("t4", "\"guardian_subagent\"")).unwrap();
-		assert_eq!(read(&path, end, &TAIL_STEPS).0, of("t4", true));
+		// a half-written line waits; the old name of the reviewer will do
+		let more = turn("t3", "\"guardian_subagent\"");
+		std::fs::write(&path, format!("{text}{}", more.trim_end())).unwrap();
+		assert_eq!(read(&path, "t3", &TAIL_STEPS), None);
+		std::fs::write(&path, format!("{text}{more}")).unwrap();
+		assert_eq!(read(&path, "t3", &TAIL_STEPS), Some(true));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]
-	fn a_newer_turn_that_does_not_say_who_reviews_leaves_it_unknown() {
+	fn a_later_line_that_does_not_say_who_reviews_a_turn_leaves_it_unknown() {
 		let dir = crate::paths::test_folder("reviewer-unknown");
 		let path = dir.join("rollout.jsonl");
 		let auto = turn("t1", "\"auto_review\"");
-		let end = auto.len() as u64;
-		let no_field = "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t2\"}}\n".to_owned();
+		let no_field = "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"t1\"}}\n".to_owned();
 		let no_turn = "{\"type\":\"turn_context\",\"payload\":{\"approvals_reviewer\":\"auto_review\"}}\n".to_owned();
 		let broken = "{\"type\":\"turn_context\",\"payload\":{\n".to_owned();
-		for newer in [turn("t2", "\"someone_new\""), turn("t2", "null"), no_field, no_turn, broken] {
-			std::fs::write(&path, format!("{auto}{newer}")).unwrap();
-			assert_eq!(read(&path, 0, &TAIL_STEPS).0, Some(Reviewer::Unknown), "{newer}");
-			assert_eq!(read(&path, end, &TAIL_STEPS).0, Some(Reviewer::Unknown), "{newer}");
+		for later in [turn("t1", "\"someone_new\""), turn("t1", "null"), no_field, no_turn, broken] {
+			std::fs::write(&path, format!("{auto}{later}")).unwrap();
+			assert_eq!(read(&path, "t1", &TAIL_STEPS), None, "{later}");
+			// said again after that, it is known
+			std::fs::write(&path, format!("{later}{auto}")).unwrap();
+			assert_eq!(read(&path, "t1", &TAIL_STEPS), Some(true), "{later}");
 		}
-		// no turn at all
-		std::fs::write(&path, OTHER).unwrap();
-		assert_eq!(read(&path, 0, &TAIL_STEPS).0, Some(Reviewer::Unknown));
 		std::fs::remove_dir_all(&dir).unwrap();
-		// and a transcript that is not there
+		// a transcript that is not there is not one that does not say
 		let gone = paths::codex_home().join("sessions").join("agentj-test-not-there.jsonl");
-		assert_eq!(codex_reviewer(&gone, end), (Some(Reviewer::Unknown), 0));
+		assert!(codex_reviewer(&gone, "t1").is_err());
 	}
 
 	#[test]
@@ -428,7 +406,7 @@ mod tests {
 			"",
 		] {
 			assert!(!is_transcript(Path::new(path), home), "{path}");
-			assert_eq!(codex_reviewer(Path::new(path), 7), (Some(Reviewer::Unknown), 0), "{path}");
+			assert_eq!(codex_reviewer(Path::new(path), "t1").unwrap(), None, "{path}");
 			assert_eq!(claude_transcript(Path::new(path), "s", 7), ClaudeRead { title: None, parent: None, read_to: 7 }, "{path}");
 		}
 		// a folder the user has put on a share is theirs to read

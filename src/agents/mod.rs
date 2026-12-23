@@ -50,7 +50,7 @@ use self::event::{Event, Hook};
 pub use self::listener::serve;
 pub use self::model::{Detail, Placed, State, Tool, View};
 use self::session::Session;
-use self::tracker::Tracker;
+use self::tracker::{Tracker, TurnDue};
 use crate::clock::now_ms;
 
 /// Per tool: how long before its hook a prompt was sent, roughly, and how far
@@ -66,7 +66,7 @@ fn prompt_timing_ms(tool: Tool) -> (u64, u64) {
 static TRACKER: LazyLock<Mutex<Tracker>> = LazyLock::new(|| Mutex::new(Tracker { sessions: store::load(now_ms()) }));
 static CHANGED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
 /// Whether Codex's config file sends approval requests to its automatic
-/// reviewer (a thread can differ: `Session::auto_review`).
+/// reviewer (a turn can differ: `Ask::reviewer`).
 static CODEX_AUTO_REVIEW: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(names::codex_auto_review()));
 
 fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
@@ -159,10 +159,35 @@ fn on_event(tool: Tool, mut event: Event) {
 	} else {
 		Vec::new()
 	};
+	let asks = tool == Tool::Codex && event.hook == Hook::PermissionRequest;
 	let any = {
 		let mut tracker = tracker();
 		let read = read_late(&mut tracker);
 		tracker.apply(tool, event, &recent, auto_review()) || read
+	};
+	if any {
+		changed();
+	}
+	if asks {
+		tokio::spawn(read_reviewers());
+	}
+}
+
+/// Read who reviews the open Codex approval requests of which that is not
+/// known (`Tracker::reviewers_due`).
+async fn read_reviewers() {
+	let due = tracker().reviewers_due(now_ms());
+	if due.is_empty() {
+		return;
+	}
+	let read = tokio::task::spawn_blocking(move || {
+		let read = |turn: &TurnDue| names::codex_reviewer(std::path::Path::new(&turn.path), &turn.turn);
+		due.into_iter().map(|turn| (read(&turn), turn)).collect::<Vec<_>>()
+	});
+	let Ok(read) = read.await else { return };
+	let any = {
+		let mut tracker = tracker();
+		read.into_iter().fold(false, |any, (reviewer, turn)| tracker.codex_reviewer_read(&turn, reviewer, now_ms()) || any)
 	};
 	if any {
 		changed();
@@ -223,6 +248,8 @@ pub async fn maintain() {
 		(read, tracker.prune(now), tracker.names_due(now))
 	};
 
+	read_reviewers().await;
+
 	let found = tokio::task::spawn_blocking(move || {
 		let transcripts: Vec<_> = due
 			.claude
@@ -232,28 +259,17 @@ pub async fn maintain() {
 				(d.key, d.path, read)
 			})
 			.collect();
-		let reviewers: Vec<_> = due
-			.codex_threads
-			.into_iter()
-			.map(|d| {
-				let read = names::codex_reviewer(std::path::Path::new(&d.path), d.offset);
-				(d.key, d.path, read)
-			})
-			.collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
-		(transcripts, reviewers, codex, windows::app_windows(Tool::Claude))
+		(transcripts, codex, windows::app_windows(Tool::Claude))
 	})
 	.await;
-	let Ok((transcripts, reviewers, codex, windows)) = found else { return };
+	let Ok((transcripts, codex, windows)) = found else { return };
 
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
 		for (key, path, read) in transcripts {
 			any |= tracker.claude_read(&key, &path, read, now);
-		}
-		for (key, path, (reviewer, offset)) in reviewers {
-			any |= tracker.codex_reviewer_read(&key, &path, reviewer, offset, now);
 		}
 		if let Some((names, auto_review)) = codex {
 			if CODEX_AUTO_REVIEW.swap(auto_review, Ordering::Relaxed) != auto_review {
