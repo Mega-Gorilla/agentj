@@ -98,7 +98,7 @@ pub struct Detail {
 	pub placed_by: &'static str,
 	/// The kind of each piece of background work going on (Background only).
 	pub background: Vec<String>,
-	/// Approval requests open.
+	/// Approval requests not answered yet, as far as we know.
 	pub asks: usize,
 	/// Newest hook time seen (ms since epoch); 0 for none.
 	pub last: u64,
