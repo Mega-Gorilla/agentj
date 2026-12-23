@@ -188,22 +188,25 @@ fn codex_automatic_review_is_not_waiting_for_the_user() {
 #[test]
 fn a_command_the_threads_reviewer_answers_never_waits_for_the_user() {
 	let key = key(Tool::Codex, S);
-	let mut t = tracker(vec![thread()]);
-	feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), tool("PreToolUse", 1_000, "a", 1), command_ask(1_001, 1)]);
-	assert!(read_reviewer(&mut t, "t1", true));
-	// whatever the config file says
-	assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Reviewing);
-	assert_eq!(t.views(4_000, false)[0].detail.asks, 1);
-	// reviewed long ago: the call is running, however long that takes
-	let later = 1_001 + REVIEW_OVERDUE_MS;
-	assert_eq!(t.sessions[&key].shown(later, true), (State::Working, 500));
-	let view = t.views(1_001 + 2 * STALE_MS, true).remove(0);
-	assert_eq!((view.state, view.stale, view.detail.asks), (State::Working, false, 0));
-	// a call started next to it is in review by itself
-	feed(&mut t, Tool::Codex, true, vec![command_ask(1_500, 2)]);
-	assert!(read_reviewer(&mut t, "t1", true));
-	assert_eq!(t.sessions[&key].shown(later, true), (State::Reviewing, 1_500));
-	assert_eq!(t.views(later, true)[0].detail.asks, 1);
+	for name in ["Bash", "apply_patch"] {
+		let asked = |ts, call| Event { tool_name: Some(name.to_owned()), ..command_ask(ts, call) };
+		let mut t = tracker(vec![thread()]);
+		feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), tool("PreToolUse", 1_000, "a", 1), asked(1_001, 1)]);
+		assert!(read_reviewer(&mut t, "t1", true));
+		// whatever the config file says
+		assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Reviewing);
+		assert_eq!(t.views(4_000, false)[0].detail.asks, 1);
+		// reviewed long ago: the call is running, however long that takes
+		let later = 1_001 + REVIEW_OVERDUE_MS;
+		assert_eq!(t.sessions[&key].shown(later, true), (State::Working, 500), "{name}");
+		let view = t.views(1_001 + 2 * STALE_MS, true).remove(0);
+		assert_eq!((view.state, view.stale, view.detail.asks), (State::Working, false, 0));
+		// a call started next to it is in review by itself
+		feed(&mut t, Tool::Codex, true, vec![asked(1_500, 2)]);
+		assert!(read_reviewer(&mut t, "t1", true));
+		assert_eq!(t.sessions[&key].shown(later, true), (State::Reviewing, 1_500));
+		assert_eq!(t.views(later, true)[0].detail.asks, 1);
+	}
 }
 
 #[test]
@@ -375,7 +378,7 @@ fn another_transcript_is_read_from_its_start() {
 	let from = |path: &str, ts| Event { transcript_path: Some(path.to_owned()), ..ev("UserPromptSubmit", ts) };
 	t.claude_read(&key, LOG, ClaudeRead { title: None, parent: None, read_to: 10 }, 0);
 	feed(&mut t, Tool::Claude, false, vec![from(LOG, 20)]);
-	assert_eq!(t.sessions[&key].read_to, 10);
+	assert_eq!(t.sessions[&key].title_offset, 10);
 	feed(&mut t, Tool::Claude, false, vec![from("two.jsonl", 30)]);
 	assert_eq!(t.names_due(NAME_REFRESH_MS).claude, [TranscriptDue { key, id: S.to_owned(), path: "two.jsonl".to_owned(), offset: 0 }]);
 }
@@ -386,9 +389,9 @@ fn a_title_read_from_a_transcript_since_replaced_is_not_used() {
 	let key = key(Tool::Claude, S);
 	let titled = |title: &str| ClaudeRead { title: Some(title.to_owned()), parent: None, read_to: 70 };
 	assert!(!t.claude_read(&key, "old.jsonl", titled("Old"), 5));
-	assert_eq!((t.sessions[&key].label(), t.sessions[&key].read_to, t.sessions[&key].name_checked), ("Alpha01".to_owned(), 0, 0));
+	assert_eq!((t.sessions[&key].label(), t.sessions[&key].title_offset, t.sessions[&key].name_checked), ("Alpha01".to_owned(), 0, 0));
 	assert!(t.claude_read(&key, "new.jsonl", titled("New"), 5));
-	assert_eq!((t.sessions[&key].label(), t.sessions[&key].read_to, t.sessions[&key].name_checked), ("New".to_owned(), 70, 5));
+	assert_eq!((t.sessions[&key].label(), t.sessions[&key].title_offset, t.sessions[&key].name_checked), ("New".to_owned(), 70, 5));
 }
 
 #[test]
@@ -850,5 +853,5 @@ fn what_a_transcript_says_is_kept_until_it_says_otherwise() {
 	// read from another transcript than the session has now: says nothing
 	assert!(!t.claude_read(&id, "old.jsonl", read(Some("other"), Some("q"), 99), 3));
 	let s = &t.sessions[&id];
-	assert_eq!((s.name.as_deref(), s.parent.as_deref(), s.read_to), (Some("child"), Some("p"), 20));
+	assert_eq!((s.name.as_deref(), s.parent.as_deref(), s.title_offset), (Some("child"), Some("p"), 20));
 }

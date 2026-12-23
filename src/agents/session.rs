@@ -161,9 +161,10 @@ pub struct Session {
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
-	/// Claude: how far the transcript has been read (see `names`): 0 = not yet.
+	/// How far the transcript has been searched for a title, and for the
+	/// session that started this one.
 	#[serde(skip)]
-	pub read_to: u64,
+	pub title_offset: u64,
 }
 
 impl Session {
@@ -191,7 +192,7 @@ impl Session {
 			background: Vec::new(),
 			ended: None,
 			name_checked: 0,
-			read_to: 0,
+			title_offset: 0,
 		}
 	}
 
