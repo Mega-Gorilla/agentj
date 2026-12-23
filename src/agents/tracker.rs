@@ -92,6 +92,9 @@ impl Tracker {
 				log::info!("{tool:?} {}: an old SessionEnd arrived late, ignored", session.label());
 				return false; // the session has gone on since
 			}
+			// its transcript says who started it, which those it started itself
+			// may need still (`above_live`), also when this is all we hear of it
+			session.take_in(&mut event);
 			if session.ended.is_none() {
 				log::info!("{tool:?} {}: ended", session.label());
 			}
@@ -117,21 +120,7 @@ impl Tracker {
 		}
 		let before = session.shown(event.ts, codex_auto_review).0;
 
-		if let Some(cwd) = event.cwd.take() {
-			session.cwd = Some(cwd);
-		}
-		if let Some(path) = event.transcript_path.take() {
-			if session.transcript.as_ref() != Some(&path) {
-				// another file: how far the old one was read, and what was
-				// not found there, says nothing
-				session.title_offset = 0;
-				session.asks.iter_mut().for_each(|a| a.next_read = 0);
-			}
-			session.transcript = Some(path);
-		}
-		if let Some(title) = event.session_title.take().filter(|t| !t.trim().is_empty()) {
-			session.name = Some(title);
-		}
+		session.take_in(&mut event);
 		if event.hook == Hook::SessionStart {
 			let source = event.source.as_deref().unwrap_or("?");
 			log::info!("{tool:?} {}: session start ({source})", session.label());
@@ -294,6 +283,9 @@ impl Tracker {
 	/// - for one that has ended, but is above one that has not (`above_live`),
 	///   when another has the same name.
 	///
+	/// Of several windows with its name, all on one desktop, it stays with the
+	/// one recorded: the others may be another session's.
+	///
 	/// A Claude window titled just "Claude" says nothing of whose it is, not
 	/// even to a session of that name: a session whose place is not known is
 	/// shown as such, and a prompt says where it is.
@@ -305,15 +297,16 @@ impl Tracker {
 		for (_, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
 			let Some(name) = s.name.as_deref() else { continue };
 			let untitled = |w: &WindowInfo| tool == Tool::Claude && w.title == CLAUDE_APP_TITLE;
-			let mut named = windows.iter().filter(|w| is_titled(w, name) && !untitled(w) && w.desktop.is_some());
-			let Some(first) = named.next() else { continue };
-			if !named.all(|w| w.desktop == first.desktop)
+			let named = || windows.iter().filter(|w| is_titled(w, name) && !untitled(w) && w.desktop.is_some());
+			let Some(first) = named().next() else { continue };
+			if !named().all(|w| w.desktop == first.desktop)
 				|| (tool == Tool::Claude && !(s.ended.is_none() && s.on_one_of(desktops)) && shared(s))
 			{
 				continue;
 			}
 			let before = s.window;
-			let moved = s.place(first, Evidence::App);
+			let its = named().find(|w| before == Some(w.hwnd)).unwrap_or(first);
+			let moved = s.place(its, Evidence::App);
 			if moved {
 				log::info!("{tool:?} {}: placed by its app window", s.label());
 			}

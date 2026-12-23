@@ -1102,6 +1102,49 @@ fn a_child_goes_where_the_window_of_its_hidden_parent_goes() {
 }
 
 #[test]
+fn a_jump_to_a_child_brings_its_parents_window_and_not_a_namesakes() {
+	let prompt = |ts| Event { session_id: "p".to_owned(), ..ev("UserPromptSubmit", ts) };
+	let own = at(1, window("parent", "D1"));
+	// another session's, in front of it
+	let windows = [at(2, window("parent", "D1")), own.clone()];
+	for (hidden, namesake) in [(false, false), (false, true), (true, false), (true, true)] {
+		let mut t = tracker(vec![named(Tool::Claude, "p", "parent", None), child("c", "p", None)]);
+		assert!(t.apply(Tool::Claude, prompt(10), std::slice::from_ref(&own), &desktops(), false));
+		if hidden {
+			assert!(t.hide("Claude:p", 20).is_some());
+		}
+		if namesake {
+			t.sessions.insert("Claude:b".to_owned(), named(Tool::Claude, "b", "parent", Some("D1")));
+		}
+		place(&mut t, &windows);
+		let view = shown(&t, "c");
+		assert_eq!((view.desktop.as_deref(), view.window), (Some("D1"), Some(1)), "{hidden} {namesake}");
+		assert_eq!(pick_window(&view, "D1", Some(&own), &windows), Some(1));
+		assert!(t.sessions["Claude:p"].typed_in);
+		// once it has closed, the other is all there is with that name
+		assert_eq!(pick_window(&view, "D1", None, &windows[..1]), Some(2));
+	}
+}
+
+#[test]
+fn a_session_first_heard_of_as_it_ends_still_leads_to_the_one_above() {
+	let end = |ts, path: &str| Event { session_id: "p".to_owned(), transcript_path: Some(path.to_owned()), ..ev("SessionEnd", ts) };
+	let read = |parent: &str| ClaudeRead { title: None, parent: Some(parent.to_owned()), read_to: 10, whole: true };
+	let mut t = tracker(vec![named(Tool::Claude, "g", "top", Some("D1")), child("c", "p", None)]);
+	assert!(t.apply(Tool::Claude, end(1_000, "p.jsonl"), &[], &desktops(), false));
+	let due = |t: &Tracker| t.names_due(20_000).claude.into_iter().find(|d| d.id == "p").map(|d| (d.path, d.offset));
+	assert_eq!(due(&t), Some(("p.jsonl".to_owned(), 0)));
+	assert!(t.claude_read("Claude:p", "p.jsonl", read("g"), 2_000));
+	let view = shown(&t, "c");
+	assert_eq!((view.desktop.as_deref(), view.by_parent.as_deref()), (Some("D1"), Some("top")));
+	assert!(views(&t, 3_000, false).iter().all(|v| v.id != "Claude:p"));
+	// another file is read from its start; an old end changes nothing
+	assert!(t.apply(Tool::Claude, end(3_000, "q.jsonl"), &[], &desktops(), false));
+	assert!(!t.apply(Tool::Claude, end(2_500, "p.jsonl"), &[], &desktops(), false));
+	assert_eq!(due(&t), Some(("q.jsonl".to_owned(), 0)));
+}
+
+#[test]
 fn an_ended_session_between_a_child_and_a_place_is_read_too() {
 	// saved by a version that knew no parents, "p" having ended since
 	let transcript = |id: &str| Some(format!("{id}.jsonl"));

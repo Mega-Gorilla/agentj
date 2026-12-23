@@ -91,14 +91,20 @@ pub fn chatgpt_threads() -> Vec<WindowInfo> {
 /// it is that one's window that is looked for, by its name and handle, and no
 /// other will do: a window titled with the session's own name would have
 /// placed it, were it known to be its own (`Tracker::place_by_names`). Nor
-/// will one titled just "Claude" do by that name, if that is the name.
+/// will one titled just "Claude" do by that name, if that is the name. Of
+/// several titled with it, the remembered one comes first: the others may be
+/// another session's.
 ///
 /// Only windows on `desktop` count: the jump is there.
 pub(super) fn pick_window(view: &View, desktop: &str, remembered: Option<&WindowInfo>, windows: &[WindowInfo]) -> Option<isize> {
 	let here = |w: &&WindowInfo| w.desktop.as_deref() == Some(desktop);
 	let untitled = || windows.iter().filter(here).find(|w| w.title == CLAUDE_APP_TITLE);
 	let guess = view.by_parent.is_some();
-	let titled = |name: &str| windows.iter().filter(here).find(|w| is_titled(w, name) && !(guess && w.title == CLAUDE_APP_TITLE));
+	let titled = |name: &str| {
+		let named = || windows.iter().filter(here).filter(|w| is_titled(w, name) && !(guess && w.title == CLAUDE_APP_TITLE));
+		let its = || named().find(|w| guess && remembered.is_some_and(|r| r.hwnd == w.hwnd));
+		its().or_else(|| named().next())
+	};
 	let known =
 		view.title.as_deref().and_then(titled).or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()));
 	let any = || if view.tool == Tool::Claude { untitled() } else { None }.or_else(|| windows.iter().find(here));
@@ -206,6 +212,12 @@ mod tests {
 		assert_eq!(pick_window(&view, "D2", Some(&windows[1]), &windows), Some(6));
 		// and that has closed, or was never seen: no other is brought instead
 		assert_eq!(pick_window(&view, "D2", None, &windows), None);
+		// two windows with the parent's name: the one it was last seen in
+		let view = View { title: Some("parent".to_owned()), ..view };
+		let windows = [at(5, window("parent", "D2")), at(6, window("parent", "D2")), at(7, window("parent", "D1"))];
+		assert_eq!(pick_window(&view, "D2", Some(&windows[1]), &windows), Some(6));
+		assert_eq!(pick_window(&view, "D2", Some(&windows[2]), &windows), Some(5));
+		assert_eq!(pick_window(&view, "D2", None, &windows), Some(5));
 		// a parent called "Claude": any window may be titled just that
 		let view = View { title: Some(CLAUDE_APP_TITLE.to_owned()), ..view };
 		let windows = [at(5, window(CLAUDE_APP_TITLE, "D2")), at(6, window("Claude — Claude", "D2"))];

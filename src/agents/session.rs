@@ -202,6 +202,26 @@ impl Session {
 		}
 	}
 
+	/// What an event says of the session itself: its folder, transcript and
+	/// name.
+	pub fn take_in(&mut self, event: &mut Event) {
+		if let Some(cwd) = event.cwd.take() {
+			self.cwd = Some(cwd);
+		}
+		if let Some(path) = event.transcript_path.take() {
+			if self.transcript.as_ref() != Some(&path) {
+				// another file: how far the old one was read, and what was
+				// not found there, says nothing
+				self.title_offset = 0;
+				self.asks.iter_mut().for_each(|a| a.next_read = 0);
+			}
+			self.transcript = Some(path);
+		}
+		if let Some(title) = event.session_title.take().filter(|t| !t.trim().is_empty()) {
+			self.name = Some(title);
+		}
+	}
+
 	/// The session is over as of `ts`; see `ended`.
 	pub fn end(&mut self, ts: u64) {
 		self.ended = Some(ts);
