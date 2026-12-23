@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::event::BackgroundTask;
-use crate::agents::session::{REVIEW_OVERDUE_MS, STALE_MS};
+use crate::agents::session::{REVIEW_OVERDUE_MS, STALE_MS, TurnReviewer};
 
 const S: &str = "s";
 
@@ -19,9 +19,27 @@ fn ask(ts: u64, call: u64) -> Event {
 	Event { call: Some(call), ..ev("PermissionRequest", ts) }
 }
 
-/// Codex's request to run a command: it goes to the thread's reviewer.
+/// Codex's request in turn "t1" to run a command: it goes to the thread's
+/// reviewer.
 fn command_ask(ts: u64, call: u64) -> Event {
-	Event { tool_name: Some("Bash".to_owned()), ..ask(ts, call) }
+	Event { tool_name: Some("Bash".to_owned()), turn_id: Some("t1".to_owned()), ..ask(ts, call) }
+}
+
+/// The transcript of `thread()`.
+const LOG: &str = "one.jsonl";
+
+/// A Codex thread with a transcript.
+fn thread() -> Session {
+	Session { transcript: Some(LOG.to_owned()), ..named(Tool::Codex, S, "Beta01", Some("D2")) }
+}
+
+fn reviewer(turn: &str, auto: bool) -> TurnReviewer {
+	TurnReviewer { turn: turn.to_owned(), auto }
+}
+
+/// The transcript of `thread()` is read, and says who reviews turn `turn`.
+fn read_reviewer(tracker: &mut Tracker, turn: &str, auto: bool) -> bool {
+	tracker.codex_reviewer_read(&key(Tool::Codex, S), LOG, Some(Reviewer::Of(reviewer(turn, auto))), 10, 0)
 }
 
 fn feed(tracker: &mut Tracker, tool: Tool, auto_review: bool, events: Vec<Event>) {
@@ -164,9 +182,9 @@ fn codex_automatic_review_is_not_waiting_for_the_user() {
 #[test]
 fn a_command_the_threads_reviewer_answers_never_waits_for_the_user() {
 	let key = key(Tool::Codex, S);
-	let mut t = Tracker::default();
+	let mut t = tracker(vec![thread()]);
 	feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), tool("PreToolUse", 1_000, "a", 1), command_ask(1_001, 1)]);
-	assert!(t.codex_reviewer_read(&key, Some(Reviewer::Auto), 10, 0));
+	assert!(read_reviewer(&mut t, "t1", true));
 	// whatever the config file says
 	assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Reviewing);
 	assert_eq!(t.views(4_000, false)[0].detail.asks, 1);
@@ -184,14 +202,14 @@ fn a_command_the_threads_reviewer_answers_never_waits_for_the_user() {
 #[test]
 fn a_request_the_user_may_have_to_answer_is_not_taken_for_reviewed() {
 	let key = key(Tool::Codex, S);
-	let app_ask = |ts, call| Event { tool_name: Some("mcp__calendar__create_event".to_owned()), ..ask(ts, call) };
+	let app_ask = |ts, call| Event { tool_name: Some("mcp__calendar__create_event".to_owned()), ..command_ask(ts, call) };
 	let later = 1_002 + REVIEW_OVERDUE_MS;
 	// an app's tool, whose reviewer the config file can set by itself, and a
 	// request from a hook command that does not say which tool it is for
 	for unsure in [app_ask(1_002, 2), ask(1_002, 2)] {
-		let mut t = Tracker::default();
+		let mut t = tracker(vec![thread()]);
 		feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), command_ask(1_001, 1), unsure]);
-		t.codex_reviewer_read(&key, Some(Reviewer::Auto), 10, 0);
+		read_reviewer(&mut t, "t1", true);
 		// as before the thread was read, also next to a command
 		assert_eq!(t.sessions[&key].shown(4_000, true), (State::Reviewing, 1_001));
 		assert_eq!(t.sessions[&key].shown(4_000, false), (State::Permission, 1_002));
@@ -205,26 +223,52 @@ fn a_request_the_user_may_have_to_answer_is_not_taken_for_reviewed() {
 
 #[test]
 fn a_codex_thread_known_to_ask_the_user_does_so_at_once() {
-	let mut t = Tracker::default();
+	let mut t = tracker(vec![thread()]);
 	feed(&mut t, Tool::Codex, true, vec![tool("PreToolUse", 1_000, "a", 1), command_ask(1_001, 1)]);
-	assert!(t.codex_reviewer_read(&key(Tool::Codex, S), Some(Reviewer::User), 10, 0));
+	assert!(read_reviewer(&mut t, "t1", false));
 	assert_eq!(state(&t, Tool::Codex, 1_002, true), State::Permission);
 }
 
 #[test]
 fn a_reviewer_no_longer_known_is_not_taken_for_the_last_one() {
 	let key = key(Tool::Codex, S);
-	// known from before a restart (saved), or from an earlier turn
-	let mut t = tracker(vec![Session { auto_review: Some(true), ..named(Tool::Codex, S, "Beta01", None) }]);
+	// known from before a restart (saved)
+	let mut t = tracker(vec![Session { reviewer: Some(reviewer("t1", true)), ..thread() }]);
 	feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), command_ask(1_001, 1)]);
 	let later = 1_001 + REVIEW_OVERDUE_MS;
 	// nothing new in the transcript changes nothing
-	assert!(!t.codex_reviewer_read(&key, None, 20, 0));
-	assert!(!t.codex_reviewer_read(&key, Some(Reviewer::Auto), 30, 0));
-	assert_eq!((state(&t, Tool::Codex, later, true), t.sessions[&key].read_to), (State::Working, 30));
+	assert!(!t.codex_reviewer_read(&key, LOG, None, 20, 0));
+	assert!(!read_reviewer(&mut t, "t1", true));
+	assert_eq!(state(&t, Tool::Codex, later, true), State::Working);
 	// a turn that does not say, or a transcript that cannot be read, does
-	assert!(t.codex_reviewer_read(&key, Some(Reviewer::Unknown), 0, 0));
+	assert!(t.codex_reviewer_read(&key, LOG, Some(Reviewer::Unknown), 0, 0));
 	assert_eq!(state(&t, Tool::Codex, later, true), State::Permission);
+}
+
+#[test]
+fn who_reviewed_one_turn_says_nothing_of_the_next() {
+	let key = key(Tool::Codex, S);
+	let later = 1_001 + REVIEW_OVERDUE_MS;
+	let next = |turn: Option<&str>| Event { turn_id: turn.map(str::to_owned), ..command_ask(1_001, 1) };
+	// the next turn is not in the transcript (its hooks name none, so the old
+	// one is read, with nothing new in it), or the hook does not say its turn
+	for turn in [Some("t2"), None] {
+		for auto in [true, false] {
+			let mut t = tracker(vec![Session { reviewer: Some(reviewer("t1", auto)), ..thread() }]);
+			feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), next(turn)]);
+			assert_eq!(t.sessions[&key].transcript.as_deref(), Some(LOG));
+			assert!(!t.codex_reviewer_read(&key, LOG, None, 10, 0));
+			// as the config file says
+			assert_eq!(state(&t, Tool::Codex, 4_000, true), State::Reviewing);
+			assert_eq!(state(&t, Tool::Codex, 4_000, false), State::Permission);
+			assert_eq!((state(&t, Tool::Codex, later, true), t.views(later, true)[0].detail.asks), (State::Permission, 1));
+		}
+	}
+	// once its turn is read, that counts
+	let mut t = tracker(vec![Session { reviewer: Some(reviewer("t1", false)), ..thread() }]);
+	feed(&mut t, Tool::Codex, true, vec![ev("UserPromptSubmit", 500), next(Some("t2"))]);
+	assert!(read_reviewer(&mut t, "t2", true));
+	assert_eq!(state(&t, Tool::Codex, later, true), State::Working);
 }
 
 #[test]
@@ -233,8 +277,8 @@ fn a_transcript_is_read_when_due_whatever_other_threads_do() {
 	let mut t = tracker(vec![with_transcript("a"), with_transcript(S)]);
 	let read = |t: &mut Tracker, now: u64| {
 		let due = t.names_due(now);
-		for (key, _, _) in &due.codex_threads {
-			t.codex_reviewer_read(key, None, 1, now);
+		for (key, path, _) in &due.codex_threads {
+			t.codex_reviewer_read(key, path, None, 1, now);
 		}
 		if due.codex {
 			t.codex_names_read(&HashMap::new(), now);
@@ -257,14 +301,28 @@ fn a_transcript_is_read_when_due_whatever_other_threads_do() {
 
 #[test]
 fn another_transcript_is_read_from_its_start() {
-	let mut t = Tracker::default();
+	let key = key(Tool::Codex, S);
+	let mut t = tracker(vec![thread()]);
 	let from = |path: &str, ts| Event { transcript_path: Some(path.to_owned()), ..ev("UserPromptSubmit", ts) };
-	feed(&mut t, Tool::Codex, false, vec![from("one.jsonl", 10)]);
-	t.codex_reviewer_read(&key(Tool::Codex, S), Some(Reviewer::Auto), 70, 0);
-	feed(&mut t, Tool::Codex, false, vec![from("one.jsonl", 20)]);
-	assert_eq!(t.sessions[&key(Tool::Codex, S)].read_to, 70);
+	assert!(read_reviewer(&mut t, "t1", true));
+	feed(&mut t, Tool::Codex, false, vec![from(LOG, 20)]);
+	assert_eq!(t.sessions[&key].read_to, 10);
 	feed(&mut t, Tool::Codex, false, vec![from("two.jsonl", 30)]);
-	assert_eq!(t.sessions[&key(Tool::Codex, S)].read_to, 0);
+	assert_eq!(t.sessions[&key].read_to, 0);
+	// the old one was being read meanwhile: that says nothing about the new one
+	assert!(!read_reviewer(&mut t, "t0", false));
+	assert_eq!((t.sessions[&key].read_to, t.sessions[&key].reviewer.clone()), (0, Some(reviewer("t1", true))));
+	assert_eq!(t.names_due(NAME_REFRESH_MS).codex_threads, [(key, "two.jsonl".to_owned(), 0)]);
+}
+
+#[test]
+fn a_title_read_from_a_transcript_since_replaced_is_not_used() {
+	let mut t = tracker(vec![Session { transcript: Some("new.jsonl".to_owned()), ..named(Tool::Claude, S, "Alpha01", None) }]);
+	let key = key(Tool::Claude, S);
+	assert!(!t.claude_title_read(&key, "old.jsonl", Some("Old".to_owned()), 70, 5));
+	assert_eq!((t.sessions[&key].label(), t.sessions[&key].read_to, t.sessions[&key].name_checked), ("Alpha01".to_owned(), 0, 0));
+	assert!(t.claude_title_read(&key, "new.jsonl", Some("New".to_owned()), 70, 5));
+	assert_eq!((t.sessions[&key].label(), t.sessions[&key].read_to, t.sessions[&key].name_checked), ("New".to_owned(), 70, 5));
 }
 
 #[test]
@@ -273,7 +331,7 @@ fn a_request_says_the_session_is_at_work_when_the_events_before_it_were_missed()
 	let later = 1_001 + REVIEW_OVERDUE_MS;
 	// OpenDeck was not running when the turn and its call started
 	for before in [State::Done, State::Idle] {
-		let mut t = tracker(vec![Session { state: before, auto_review: Some(true), ..named(Tool::Codex, S, "Beta01", Some("D2")) }]);
+		let mut t = tracker(vec![Session { state: before, reviewer: Some(reviewer("t1", true)), ..thread() }]);
 		feed(&mut t, Tool::Codex, true, vec![command_ask(1_001, 1)]);
 		assert_eq!(state(&t, Tool::Codex, 4_000, true), State::Reviewing);
 		assert_eq!(t.sessions[&key].shown(later, true), (State::Working, 1_001));

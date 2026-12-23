@@ -223,12 +223,21 @@ pub async fn maintain() {
 	};
 
 	let found = tokio::task::spawn_blocking(move || {
-		let titles: Vec<_> =
-			due.claude.into_iter().map(|(key, path, offset)| (key, names::claude_title(std::path::Path::new(&path), offset))).collect();
+		let titles: Vec<_> = due
+			.claude
+			.into_iter()
+			.map(|(key, path, offset)| {
+				let read = names::claude_title(std::path::Path::new(&path), offset);
+				(key, path, read)
+			})
+			.collect();
 		let reviewers: Vec<_> = due
 			.codex_threads
 			.into_iter()
-			.map(|(key, path, offset)| (key, names::codex_reviewer(std::path::Path::new(&path), offset)))
+			.map(|(key, path, offset)| {
+				let read = names::codex_reviewer(std::path::Path::new(&path), offset);
+				(key, path, read)
+			})
 			.collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
 		(titles, reviewers, codex, windows::app_windows(Tool::Claude))
@@ -239,11 +248,11 @@ pub async fn maintain() {
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
-		for (key, (title, offset)) in titles {
-			any |= tracker.claude_title_read(&key, title, offset, now);
+		for (key, path, (title, offset)) in titles {
+			any |= tracker.claude_title_read(&key, &path, title, offset, now);
 		}
-		for (key, (reviewer, offset)) in reviewers {
-			any |= tracker.codex_reviewer_read(&key, reviewer, offset, now);
+		for (key, path, (reviewer, offset)) in reviewers {
+			any |= tracker.codex_reviewer_read(&key, &path, reviewer, offset, now);
 		}
 		if let Some((names, auto_review)) = codex {
 			if CODEX_AUTO_REVIEW.swap(auto_review, Ordering::Relaxed) != auto_review {

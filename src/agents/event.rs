@@ -89,6 +89,8 @@ pub struct Event {
 	pub tool_use_id: Option<String>,
 	/// None from hook commands installed before this was passed on.
 	pub tool_name: Option<String>,
+	/// Codex: the turn it is of. None from hook commands installed before.
+	pub turn_id: Option<String>,
 	/// SessionStart: why the session started (startup, resume, compact...).
 	pub source: Option<String>,
 	/// Hash of the tool call's input, added by agentj-hook.

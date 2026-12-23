@@ -58,6 +58,15 @@ impl Evidence {
 	}
 }
 
+/// Who answers the approval requests of a Codex turn, as its transcript says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnReviewer {
+	/// The turn's id.
+	pub turn: String,
+	/// The automatic reviewer, or else the user.
+	pub auto: bool,
+}
+
 /// An approval request that has not been answered as far as we know.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
@@ -68,6 +77,9 @@ pub struct Ask {
 	/// (`Event::goes_to_threads_reviewer`).
 	#[serde(default)]
 	pub threads: bool,
+	/// Codex: the id of the turn it was made in.
+	#[serde(default)]
+	pub turn: Option<String>,
 }
 
 /// A tool call that has started and not finished.
@@ -137,14 +149,14 @@ pub struct Session {
 	/// that its name and desktop are still known if it is resumed.
 	#[serde(default)]
 	pub ended: Option<u64>,
-	/// Codex: whether the thread's approval requests go to the automatic
-	/// reviewer, as its transcript says; `None` = not known.
+	/// Codex: who reviews the approval requests of the newest turn in its
+	/// transcript; `None` = not known.
 	#[serde(default)]
-	pub auto_review: Option<bool>,
+	pub reviewer: Option<TurnReviewer>,
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
-	/// Codex: when `auto_review` was last read from its transcript.
+	/// Codex: when `reviewer` was last read from its transcript.
 	#[serde(skip)]
 	pub reviewer_checked: u64,
 	/// How far the transcript has been read (see `names`): 0 = not yet.
@@ -178,7 +190,7 @@ impl Session {
 			name_checked: 0,
 			reviewer_checked: 0,
 			read_to: 0,
-			auto_review: None,
+			reviewer: None,
 		}
 	}
 
@@ -237,10 +249,12 @@ impl Session {
 	/// What an open approval request is waiting for: the user (`Permission`),
 	/// the automatic reviewer (`Reviewing`), or nobody any more, its call being
 	/// at work (`Working`, see `REVIEW_OVERDUE_MS`). `codex_auto_review` is what
-	/// the config file says, for a request not known to differ.
+	/// the config file says, for a request not known to differ. What is known of
+	/// one turn says nothing of the next.
 	fn ask_state(&self, ask: &Ask, now: u64, codex_auto_review: bool) -> State {
 		let in_review = now.saturating_sub(ask.at) < REVIEW_OVERDUE_MS;
-		match self.auto_review {
+		let known = self.reviewer.as_ref().filter(|r| ask.turn.as_ref() == Some(&r.turn));
+		match known.map(|r| r.auto) {
 			_ if self.tool != Tool::Codex => State::Permission,
 			Some(false) => State::Permission,
 			Some(true) if ask.threads && in_review => State::Reviewing,
@@ -342,14 +356,14 @@ impl Session {
 					Some(i) => {
 						self.finished.remove(i);
 					}
-					None => self.asks.push(Ask { call, at: ts, threads: event.goes_to_threads_reviewer() }),
+					None => self.asks.push(Ask { call, at: ts, threads: event.goes_to_threads_reviewer(), turn: event.turn_id.clone() }),
 				}
 			}
 			// Stands in for a request that did not arrive. Not known which
 			// call it is for, so only the end of the batch settles it.
 			Hook::Notification if event.is_permission_reminder() => {
 				if self.asks.is_empty() && ts > self.settled {
-					self.asks.push(Ask { call: 0, at: ts, threads: false });
+					self.asks.push(Ask { call: 0, at: ts, threads: false, turn: None });
 				}
 			}
 			hook if hook.settles() => self.settle(ts),
