@@ -7,7 +7,10 @@ use std::path::Path;
 
 use windows::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, HANDLE};
 use windows::Win32::Security::{DACL_SECURITY_INFORMATION, GetFileSecurityW, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity};
-use windows::Win32::Storage::FileSystem::{FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA};
+use windows::Win32::Storage::FileSystem::{
+	FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, GetDriveTypeW, WIN32_FIND_STREAM_DATA,
+};
+use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows::core::HSTRING;
 
 /// Give the open file `to` the access rights the file `from` has, exactly:
@@ -23,6 +26,14 @@ pub fn copy_access(from: &Path, to: &File) -> io::Result<()> {
 		SetKernelObjectSecurity(HANDLE(to.as_raw_handle()), DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast()))
 	}?;
 	Ok(())
+}
+
+/// Whether the drive letter `drive` is given to a network share. Windows knows
+/// that by itself: the share is not asked.
+pub fn is_remote_drive(drive: &str) -> bool {
+	let root = HSTRING::from(format!(r"{drive}:\"));
+	// SAFETY: a valid wide string.
+	unsafe { GetDriveTypeW(&root) == DRIVE_REMOTE }
 }
 
 /// Whether the file has data streams of its own, besides its content: a
