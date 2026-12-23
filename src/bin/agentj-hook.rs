@@ -35,6 +35,8 @@ fn main() {
 	let Ok(mut socket) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return };
 	let _ = socket.set_write_timeout(Some(Duration::from_millis(500)));
 	let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+	// The plugin takes only requests with a head like this one, so that web
+	// pages cannot send it events (`hook_request` in agents/listener.rs).
 	let head = format!(
 		"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
 		body.len()
