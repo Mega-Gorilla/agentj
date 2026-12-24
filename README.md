@@ -114,6 +114,9 @@ With none of them known, it goes in the last column with just "?";
 there is nowhere to go, so a press opens its details. Both count on AI Summary, and both turn into ordinary keys once
 their desktop is known. Other Claude sessions may show "?" too, until you send a prompt from their window: when that
 window is titled just "Claude", or when another session has the same name.
+Window titles cannot tell Claude sessions of the same name apart. So a press may go to the right desktop
+but bring the window of another session of that name to the front. Now and then, one may also get the number of the
+other's desktop. Different names avoid both.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last

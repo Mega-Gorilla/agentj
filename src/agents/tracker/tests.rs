@@ -1127,73 +1127,20 @@ fn a_jump_to_a_child_brings_its_parents_window_and_not_a_namesakes() {
 }
 
 #[test]
-fn a_parent_whose_window_has_no_name_for_a_while_is_not_taken_to_its_namesakes() {
+fn refresh_finds_the_chatgpt_window_that_shows_a_thread_now() {
+	// two threads of a name, a prompt typed into the window of each; the first
+	// is hidden, and the other one opened in its window
 	let prompt = |id: &str, ts| Event { session_id: id.to_owned(), ..ev("UserPromptSubmit", ts) };
-	let shows = |title: &str| [at(1, window(title, "D1")), at(2, window("parent", "D1"))];
-	let jump = |t: &Tracker, windows: &[WindowInfo]| {
-		let view = shown(t, "c");
-		assert_eq!(view.desktop.as_deref(), Some("D1"));
-		let remembered = windows.iter().find(|w| Some(w.hwnd) == view.window);
-		pick_window(&view, "D1", remembered, windows)
-	};
-	let start = || {
-		let mut t =
-			tracker(vec![named(Tool::Claude, "p", "parent", None), named(Tool::Claude, "b", "parent", None), child("c", "p", None)]);
-		t.apply(Tool::Claude, prompt("p", 10), &shows("parent")[..1], &desktops(), false);
-		t.apply(Tool::Claude, prompt("b", 20), &shows("parent")[1..], &desktops(), false);
-		t
-	};
-	for hidden_first in [false, true] {
-		let mut t = start();
-		if hidden_first {
-			assert!(t.hide("Claude:p", 30).is_some());
-		}
-		for title in [CLAUDE_APP_TITLE, "parent"] {
-			place(&mut t, &shows(title));
-			assert_eq!(jump(&t, &shows(title)), Some(1), "{hidden_first}, {title}");
-		}
-		if !hidden_first {
-			assert!(t.sessions["Claude:p"].typed_in);
-			assert!(t.hide("Claude:p", 30).is_some());
-		}
-		t = restarted(t);
-		place(&mut t, &shows("parent"));
-		assert_eq!(jump(&t, &shows("parent")), Some(1));
-	}
-	// a window of that name that is not known to be the other's is its own
-	let mut t = start();
-	let windows = [at(1, window(CLAUDE_APP_TITLE, "D1")), at(2, window("parent", "D1")), at(3, window("parent", "D1"))];
-	place(&mut t, &windows);
-	assert_eq!(jump(&t, &windows), Some(3));
-}
-
-#[test]
-fn a_prompt_goes_by_another_window_before_that_of_a_hidden_namesake() {
-	let prompt = |id: &str, ts| Event { session_id: id.to_owned(), ..ev("UserPromptSubmit", ts) };
-	let hiddens = at(1, window("Alpha01", "D1"));
-	let start = |end: &dyn Fn(&mut Tracker)| {
-		let mut t = tracker(vec![named(Tool::Claude, "a", "Alpha01", None), named(Tool::Claude, "b", "Alpha01", None)]);
-		t.apply(Tool::Claude, prompt("a", 10), std::slice::from_ref(&hiddens), &desktops(), false);
-		end(&mut t);
-		t
-	};
-	let placed = |mut t: Tracker, recent: &[WindowInfo]| {
-		t.apply(Tool::Claude, prompt("b", 40), recent, &desktops(), false);
-		t.sessions["Claude:b"].desktop.clone()
-	};
-	let hide = |t: &mut Tracker| assert!(t.hide("Claude:a", 20).is_some());
-	// the user went to the hidden one's window right after sending the prompt
-	for title in ["Alpha01", CLAUDE_APP_TITLE] {
-		let recent = [hiddens.clone(), at(2, window(title, "D2"))];
-		assert_eq!(placed(start(&hide), &recent).as_deref(), Some("D2"));
-	}
-	// it was hidden as it had closed, and this one opened in its window
-	assert_eq!(placed(start(&hide), std::slice::from_ref(&hiddens)).as_deref(), Some("D1"));
-	// it has ended: its window is no more its own
-	let end = |t: &mut Tracker| {
-		t.apply(Tool::Claude, Event { session_id: "a".to_owned(), ..ev("SessionEnd", 20) }, &[], &desktops(), false);
-	};
-	assert_eq!(placed(start(&end), &[hiddens.clone(), at(2, window("Alpha01", "D2"))]).as_deref(), Some("D1"));
+	let app = |hwnd| at(hwnd, chatgpt("D1"));
+	let mut t = tracker(vec![named(Tool::Codex, "a", "Alpha01", None), named(Tool::Codex, "b", "Alpha01", None)]);
+	assert!(t.apply(Tool::Codex, prompt("a", 10), &[app(1)], &desktops(), false));
+	assert!(t.apply(Tool::Codex, prompt("b", 20), &[app(2)], &desktops(), false));
+	assert!(t.hide("Codex:a", 30).is_some());
+	let threads = [at(1, showing("Alpha01", "D1")), at(2, showing("Other", "D1"))];
+	assert!(t.place_by_names(Tool::Codex, &threads, &desktops()));
+	let view = views(&t, 30, false).into_iter().find(|v| v.id == key(Tool::Codex, "b")).unwrap();
+	assert_eq!(view.window, Some(1));
+	assert_eq!(pick_window(&view, "D1", Some(&app(1)), &[app(2), app(1)]), Some(1));
 }
 
 #[test]
