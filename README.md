@@ -111,7 +111,8 @@ desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them
 window is opened. Until then it sits with the session that started it, with a "?" after the number (`3?`), and a press
 goes to that session's window. If that one's desktop is not known either, the one that started that counts, and so on.
 With none of them known, it goes in the last column with just "?";
-there is nowhere to go, so a press opens its details. Both count on AI Summary, and both turn into ordinary keys once
+there is nowhere to go, so a press opens its details (with Jump dark), and AI Summary turns to the page with its key and
+stays on your desktop. Both count on AI Summary, and both turn into ordinary keys once
 their desktop is known. Other Claude sessions may show "?" too, until you send a prompt from their window: when that
 window is titled just "Claude", or when another session has the same name.
 Window titles cannot tell Claude sessions of the same name apart. So a press may go to the right desktop

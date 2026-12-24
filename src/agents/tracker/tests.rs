@@ -1127,6 +1127,43 @@ fn a_jump_to_a_child_brings_its_parents_window_and_not_a_namesakes() {
 }
 
 #[test]
+fn a_parent_is_not_taken_to_the_desktop_of_a_namesake() {
+	let own = at(1, window("parent", "D1"));
+	let others = at(2, window("parent", "D2"));
+	let in_window = |id: &str, desktop: &str, hwnd| Session { window: Some(hwnd), ..named(Tool::Claude, id, "parent", Some(desktop)) };
+	let start = |b: Session| tracker(vec![in_window("p", "D1", 1), b, child("c", "p", None)]);
+	let where_to = |t: &Tracker| {
+		let view = shown(t, "c");
+		(view.desktop.unwrap(), view.window)
+	};
+	// its window has no name for a while, shows another session, or is closed
+	let gone: [&[WindowInfo]; 3] = [&[at(1, window("Claude", "D1"))], &[at(1, window("Other", "D1"))], &[]];
+	for (n, now) in gone.into_iter().enumerate() {
+		let mut t = start(in_window("b", "D2", 2));
+		let windows = [now, std::slice::from_ref(&others)].concat();
+		place(&mut t, &windows);
+		assert_eq!(where_to(&t), ("D1".to_owned(), Some(1)), "{n}");
+		let mut t = restarted(t);
+		place(&mut t, &windows);
+		place(&mut t, &[others.clone(), own.clone()]);
+		assert_eq!(where_to(&t), ("D1".to_owned(), Some(1)), "{n}");
+	}
+	// nor to that of one whose window is not known yet
+	let mut t = start(named(Tool::Claude, "b", "parent", None));
+	place(&mut t, &[at(1, window("Claude", "D1")), others.clone()]);
+	assert_eq!(where_to(&t), ("D1".to_owned(), Some(1)));
+	// but it goes along with its own window, and to a new one that is nobody's
+	place(&mut t, &[at(1, window("parent", "D3"))]);
+	assert_eq!(where_to(&t), ("D3".to_owned(), Some(1)));
+	place(&mut t, &[at(5, window("parent", "D4"))]);
+	assert_eq!(where_to(&t), ("D4".to_owned(), Some(5)));
+	// with no other of its name, a window with it is its own
+	t.sessions.remove("Claude:b");
+	place(&mut t, &[at(5, window("Claude", "D4")), at(6, window("parent", "D5"))]);
+	assert_eq!(where_to(&t), ("D5".to_owned(), Some(6)));
+}
+
+#[test]
 fn refresh_finds_the_chatgpt_window_that_shows_a_thread_now() {
 	// two threads of a name, a prompt typed into the window of each; the first
 	// is hidden, and the other one opened in its window

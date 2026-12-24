@@ -281,7 +281,10 @@ impl Tracker {
 	///   when that other one has ended, for as long as it is kept: one hidden
 	///   by hand still has its window;
 	/// - for one that has ended, but is above one that has not (`above_live`),
-	///   when another has the same name.
+	///   when another has the same name;
+	/// - for any other Claude session, when another has the same name, and its
+	///   own window is still open, titled just "Claude", or every window with
+	///   that name is the one recorded for another.
 	///
 	/// Of several windows with its name, all on one desktop, it stays with the
 	/// one recorded: the others may be another session's.
@@ -290,22 +293,27 @@ impl Tracker {
 	/// even to a session of that name: a session whose place is not known is
 	/// shown as such, and a prompt says where it is.
 	pub fn place_by_names(&mut self, tool: Tool, windows: &[WindowInfo], desktops: &[String]) -> bool {
-		let names: Vec<String> = self.sessions.values().filter(|s| s.tool == tool).filter_map(Session::title).collect();
-		let shared = |s: &Session| s.title().is_some_and(|name| names.iter().filter(|n| **n == name).count() > 1);
+		let names: Vec<(String, String, Option<isize>)> =
+			self.sessions.iter().filter(|(_, s)| s.tool == tool).filter_map(|(k, s)| Some((k.clone(), s.title()?, s.window))).collect();
 		let above = self.above_live();
 		let mut any = false;
-		for (_, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
+		for (k, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
 			let Some(name) = s.name.as_deref() else { continue };
 			let untitled = |w: &WindowInfo| tool == Tool::Claude && w.title == CLAUDE_APP_TITLE;
 			let named = || windows.iter().filter(|w| is_titled(w, name) && !untitled(w) && w.desktop.is_some());
 			let Some(first) = named().next() else { continue };
-			if !named().all(|w| w.desktop == first.desktop)
-				|| (tool == Tool::Claude && !(s.ended.is_none() && s.on_one_of(desktops)) && shared(s))
-			{
+			let title = s.title();
+			let namesakes = || names.iter().filter(|(other, n, _)| tool == Tool::Claude && other != k && Some(n) == title.as_ref());
+			let shared = namesakes().next().is_some();
+			if !named().all(|w| w.desktop == first.desktop) || (shared && !(s.ended.is_none() && s.on_one_of(desktops))) {
 				continue;
 			}
 			let before = s.window;
-			let its = named().find(|w| before == Some(w.hwnd)).unwrap_or(first);
+			let recorded = |w: &&WindowInfo| before == Some(w.hwnd);
+			let anothers = |w: &WindowInfo| namesakes().any(|(_, _, window)| *window == Some(w.hwnd));
+			let open_untitled = shared && windows.iter().filter(recorded).any(untitled);
+			let its = named().find(recorded).or_else(|| named().find(|w| !open_untitled && !anothers(w)));
+			let Some(its) = its else { continue };
 			let moved = s.place(its, Evidence::App);
 			if moved {
 				log::info!("{tool:?} {}: placed by its app window", s.label());
