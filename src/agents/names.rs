@@ -100,6 +100,44 @@ fn started_by(line: &[u8], id: &str) -> Option<String> {
 		.find_map(|e| text(e, "id").filter(|parent| parent != id))
 }
 
+/// Whether the user sent the prompt `prompt` of a Claude Code session, as its
+/// transcript says: Claude Code also starts turns itself, as for a message of
+/// another session or when background work is done. `None` = it does not say,
+/// or not yet: the line is written just after the hook. This is Claude Code's
+/// own format, which may change: then it is just not known.
+pub fn claude_prompt(path: &Path, prompt: &str) -> Option<bool> {
+	let file = std::fs::File::open(path).ok()?;
+	let from = file.metadata().ok()?.len().saturating_sub(PROMPT_TAIL);
+	let mut by_user = None;
+	each_line(&file, from, |line| {
+		// several lines can be of one prompt: what the user sent counts
+		if by_user != Some(true) {
+			by_user = sent_by_user(line, prompt).or(by_user);
+		}
+	})
+	.ok()?;
+	by_user
+}
+
+/// How much of the end of a transcript is searched for a prompt just sent.
+const PROMPT_TAIL: u64 = 4 << 20;
+
+/// What a line of a Claude Code transcript says of who sent `prompt`.
+fn sent_by_user(line: &[u8], prompt: &str) -> Option<bool> {
+	if prompt.is_empty() || !line.windows(prompt.len()).any(|w| w == prompt.as_bytes()) {
+		return None;
+	}
+	let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+	let text = |key: &str| value.get(key).and_then(|v| v.as_str());
+	if text("type") != Some("user") || text("promptId") != Some(prompt) {
+		return None;
+	}
+	match value.get("origin").and_then(|o| o.get("kind")).and_then(|k| k.as_str()) {
+		Some(kind) => Some(kind == "human"),
+		None => (value.get("hostSaysNotTyped").and_then(|v| v.as_bool()) == Some(true)).then_some(false),
+	}
+}
+
 /// Hand each complete line from byte `offset` on to `read`. Returns the offset
 /// after the last one: a line still being written waits for the next time.
 fn each_line(file: &std::fs::File, mut offset: u64, mut read: impl FnMut(&[u8])) -> std::io::Result<u64> {
@@ -486,5 +524,35 @@ not json
 		assert!(auto_review_in("approvals_reviewer = 'auto_review' # mine"));
 		assert!(!auto_review_in("approvals_reviewer = \"user\""));
 		assert!(!auto_review_in("approval_policy = \"on-request\"\n[profiles.a]\napprovals_reviewer = \"auto_review\""));
+	}
+
+	#[test]
+	fn the_transcript_says_who_sent_a_prompt() {
+		let line = |id: &str, more: &str| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"x\"}},\"promptId\":\"{id}\"{more}}}\n");
+		let human = ",\"origin\":{\"kind\":\"human\"},\"promptSource\":\"sdk\"";
+		let peer = ",\"isMeta\":true,\"origin\":{\"kind\":\"peer\",\"from\":\"y\"}";
+		let host = ",\"promptSource\":\"sdk\",\"hostSaysNotTyped\":true";
+		let file = std::env::temp_dir().join(format!("agentj-prompt-{}.jsonl", std::process::id()));
+		let read = |text: &str| {
+			std::fs::write(&file, text).unwrap();
+			claude_prompt(&file, "p1")
+		};
+		assert_eq!(read(&line("p1", human)), Some(true));
+		assert_eq!(read(&line("p1", peer)), Some(false));
+		assert_eq!(read(&line("p1", host)), Some(false));
+		// no mark, or one only read as text
+		assert_eq!(read(&line("p1", "")), None);
+		assert_eq!(read(&line("p1", ",\"isMeta\":true")), None);
+		assert_eq!(read(&line("p1", ",\"origin\":\"human\"")), None);
+		// others, another type of line, and one still being written
+		assert_eq!(read(&(line("p2", human) + "{\"type\":\"assistant\",\"promptId\":\"p1\",\"origin\":{\"kind\":\"human\"}}\n")), None);
+		assert_eq!(read(line("p1", human).trim_end()), None);
+		assert_eq!(read(&line("p2", &format!("{human},\"after\":\"p1\""))), None);
+		// what the user sent counts, wherever it comes among the lines
+		for (a, b) in [(human, peer), (peer, human)] {
+			assert_eq!(read(&(line("p1", a) + "not json p1\n" + &line("p1", b) + &line("p1", ""))), Some(true));
+		}
+		std::fs::remove_file(&file).unwrap();
+		assert_eq!(claude_prompt(&file, "p1"), None);
 	}
 }

@@ -104,6 +104,15 @@ pub struct Finished {
 
 /// Saved as it is in `agents.json` (see `store`): fields added later need
 /// `#[serde(default)]`, so that files from older versions still load.
+/// A prompt sent to a Claude session, and the windows it may have been typed
+/// into, likeliest first.
+#[derive(Clone, Debug)]
+pub struct Sent {
+	/// Claude Code's id of it.
+	pub id: String,
+	pub windows: Vec<WindowInfo>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
 	pub tool: Tool,
@@ -135,10 +144,13 @@ pub struct Session {
 	/// we started: that it only has its name says less (`place_by_prompt`).
 	#[serde(skip)]
 	pub typed_in: bool,
-	/// `window` was still open when last looked, titled with its name or, for
-	/// the Claude app, with none (`Tracker::place_by_names`).
+	/// `window` was not open any more when last looked, or had the title of
+	/// something else (`Tracker::place_by_names`). Not so until looked.
 	#[serde(skip)]
-	pub window_open: bool,
+	pub window_gone: bool,
+	/// Its last prompt, until it is known who sent it (`Tracker::prompt_read`).
+	#[serde(skip)]
+	pub sent: Option<Sent>,
 	/// A prompt has been typed into this session since we started tracking
 	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
@@ -192,7 +204,8 @@ impl Session {
 			desktop_from: Evidence::Unknown,
 			window: None,
 			typed_in: false,
-			window_open: false,
+			window_gone: false,
+			sent: None,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -249,7 +262,7 @@ impl Session {
 		if window.hwnd != 0 && self.window != Some(window.hwnd) {
 			self.window = Some(window.hwnd);
 			self.typed_in = false;
-			self.window_open = evidence == Evidence::App;
+			self.window_gone = false;
 		}
 		if self.desktop.as_deref() == Some(desktop) {
 			return false;
