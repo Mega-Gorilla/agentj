@@ -45,6 +45,20 @@ pub fn is_titled(window: &WindowInfo, name: &str) -> bool {
 	window.title == name || (window.title.strip_suffix(CLAUDE_TITLE_END) == Some(name) && claude())
 }
 
+/// Whether `window` is one of the Claude app that does not say what it shows.
+pub fn is_untitled(tool: Tool, window: &WindowInfo) -> bool {
+	tool == Tool::Claude && window.title == CLAUDE_APP_TITLE && typed_from(tool, &window.process) == Some(Evidence::App)
+}
+
+/// The windows Claude sessions may be in: the titled ones of its app, and all
+/// terminals.
+pub fn claude_and_terminals() -> Vec<WindowInfo> {
+	let programs = [own_apps(Tool::Claude), &TERMINALS].concat();
+	let mut windows = window::shown(&programs);
+	windows.retain(|w| !w.title.is_empty() || typed_from(Tool::Claude, &w.process) == Some(Evidence::Terminal));
+	windows
+}
+
 /// The titled windows of the tool's app.
 pub fn app_windows(tool: Tool) -> Vec<WindowInfo> {
 	window::shown(own_apps(tool)).into_iter().filter(|w| !w.title.is_empty()).collect()

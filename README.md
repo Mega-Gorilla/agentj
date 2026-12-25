@@ -107,8 +107,9 @@ Each column of the AI rows is one virtual desktop: a desktop's Claude Code sessi
 In the Desktop profile too, each column is one desktop: its key, and its sessions under it. Its ◀ ▶ (pages of
 desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them.
 
-**A "?" in the desktop number.** A Claude Code session that another session started is on no known desktop until its own
-window is opened. Until then it sits with the session that started it, with a "?" after the number (`3?`), and a press
+**A "?" in the desktop number.** A Claude Code session that another session started is on no known desktop until the
+Claude desktop app has a window titled with its name. (A prompt sent in a terminal, or in a window titled just "Claude",
+does not tell.) Until then it sits with the session that started it, with a "?" after the number (`3?`), and a press
 goes to that session's window. If that one's desktop is not known either, the one that started that counts, and so on.
 With none of them known, it goes in the last column with just "?";
 there is nowhere to go, so a press opens its details (with Jump dark), and AI Summary turns to the page with its key and
@@ -157,7 +158,7 @@ Send a prompt in Claude Code or Codex. Within a moment its key shows the session
 **Answered** when it is done.
 
 AgentJ learns a session's virtual desktop from the window you send a prompt from, or, for the Claude desktop app, from the
-window titled with the session's name. Until it knows, the desktop number has a "?" (see [Place the keys](#3-place-the-keys)).
+window titled with the session's name; for a session that another one started, only from the latter. Until it knows, the desktop number has a "?" (see [Place the keys](#3-place-the-keys)).
 
 ## Uninstall
 
@@ -175,7 +176,7 @@ window titled with the session's name. Until it knows, the desktop number has a 
 | Problem | What to do |
 |---|---|
 | Codex sessions do not change | Approve the hooks: Codex app **Settings > Hooks**, or `/hooks` in the Codex CLI. |
-| A desktop number stays "?" or "3?", or is wrong | Send a prompt from that session's window (one titled with the session's name is often enough just open). For Codex, press **AI Refresh**. |
+| A desktop number stays "?" or "3?", or is wrong | Send a prompt from that session's window (one titled with the session's name is often enough just open, and is the only one that tells for a session that another one started). For Codex, press **AI Refresh**. |
 | A session does not appear | Send a prompt in it. |
 | A session that was closed stays on a key | Press **AI Refresh**, or hold its key and press **Hide**. |
 | A terminal session disappeared after AI Refresh | Expected: see [the note on AI Refresh](#3-place-the-keys). It comes back with its next event. |

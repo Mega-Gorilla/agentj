@@ -54,8 +54,13 @@ fn parts(path: &Path) -> Option<Vec<String>> {
 /// Read the transcript of Claude Code session `id` from byte `offset` on. The
 /// title can be anywhere in the file, so the first call reads all of it and
 /// later calls only what was added.
-pub fn claude_transcript(path: &Path, id: &str, mut offset: u64) -> ClaudeRead {
-	let Ok(file) = std::fs::File::open(path) else { return ClaudeRead { title: None, parent: None, read_to: offset, whole: false } };
+///
+/// Any program of this computer can tell the listener a path. That of a session
+/// that has `ended`, which may be all that was ever heard of it, is opened only
+/// on this computer, with no link followed (`open_here`).
+pub fn claude_transcript(path: &Path, id: &str, mut offset: u64, ended: bool) -> ClaudeRead {
+	let file = if ended { open_here(path).ok().flatten() } else { std::fs::File::open(path).ok() };
+	let Some(file) = file else { return ClaudeRead { title: None, parent: None, read_to: offset, whole: false } };
 	if file.metadata().map(|m| m.len()).unwrap_or(0) < offset {
 		offset = 0; // replaced by a shorter file
 	}
@@ -98,44 +103,6 @@ fn started_by(line: &[u8], id: &str) -> Option<String> {
 		.iter()
 		.filter(|e| text(e, "via").as_deref() == Some("launch") && text(e, "started").as_deref() == Some(id))
 		.find_map(|e| text(e, "id").filter(|parent| parent != id))
-}
-
-/// Whether the user sent the prompt `prompt` of a Claude Code session, as its
-/// transcript says: Claude Code also starts turns itself, as for a message of
-/// another session or when background work is done. `None` = it does not say,
-/// or not yet: the line is written just after the hook. This is Claude Code's
-/// own format, which may change: then it is just not known.
-pub fn claude_prompt(path: &Path, prompt: &str) -> Option<bool> {
-	let file = std::fs::File::open(path).ok()?;
-	let from = file.metadata().ok()?.len().saturating_sub(PROMPT_TAIL);
-	let mut by_user = None;
-	each_line(&file, from, |line| {
-		// several lines can be of one prompt: what the user sent counts
-		if by_user != Some(true) {
-			by_user = sent_by_user(line, prompt).or(by_user);
-		}
-	})
-	.ok()?;
-	by_user
-}
-
-/// How much of the end of a transcript is searched for a prompt just sent.
-const PROMPT_TAIL: u64 = 4 << 20;
-
-/// What a line of a Claude Code transcript says of who sent `prompt`.
-fn sent_by_user(line: &[u8], prompt: &str) -> Option<bool> {
-	if prompt.is_empty() || !line.windows(prompt.len()).any(|w| w == prompt.as_bytes()) {
-		return None;
-	}
-	let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
-	let text = |key: &str| value.get(key).and_then(|v| v.as_str());
-	if text("type") != Some("user") || text("promptId") != Some(prompt) {
-		return None;
-	}
-	match value.get("origin").and_then(|o| o.get("kind")).and_then(|k| k.as_str()) {
-		Some(kind) => Some(kind == "human"),
-		None => (value.get("hostSaysNotTyped").and_then(|v| v.as_bool()) == Some(true)).then_some(false),
-	}
 }
 
 /// Hand each complete line from byte `offset` on to `read`. Returns the offset
@@ -295,7 +262,7 @@ mod tests {
 		std::fs::write(&path, &text).unwrap();
 
 		let claude_title = |path: &Path, offset| {
-			let read = claude_transcript(path, "s", offset);
+			let read = claude_transcript(path, "s", offset, false);
 			(read.title, read.read_to)
 		};
 		let (title, offset) = claude_title(&path, 0);
@@ -362,15 +329,15 @@ mod tests {
 			read_to: end,
 			whole,
 		};
-		assert_eq!(claude_transcript(&path, "s", 0), read(Some("Child"), Some("p"), true));
-		assert_eq!(claude_transcript(&path, "s", end), read(None, None, false));
+		assert_eq!(claude_transcript(&path, "s", 0, false), read(Some("Child"), Some("p"), true));
+		assert_eq!(claude_transcript(&path, "s", end, false), read(None, None, false));
 		// a shorter file in its place is read from its start
 		std::fs::write(&path, "{}\n").unwrap();
-		assert_eq!(claude_transcript(&path, "s", end), ClaudeRead { title: None, parent: None, read_to: 3, whole: true });
+		assert_eq!(claude_transcript(&path, "s", end, false), ClaudeRead { title: None, parent: None, read_to: 3, whole: true });
 		// not read, or no complete line in it yet: that says nothing
 		std::fs::write(&path, "{\"type\":").unwrap();
-		assert!(!claude_transcript(&path, "s", 0).whole);
-		assert!(!claude_transcript(&dir.join("none.jsonl"), "s", 0).whole);
+		assert!(!claude_transcript(&path, "s", 0, false).whole);
+		assert!(!claude_transcript(&dir.join("none.jsonl"), "s", 0, false).whole);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
@@ -506,6 +473,22 @@ mod tests {
 	}
 
 	#[test]
+	fn the_transcript_of_an_ended_session_is_not_opened_through_a_link() {
+		let dir = paths::test_folder("ended");
+		let (folder, link) = (dir.join("projects"), dir.join("linked"));
+		std::fs::create_dir_all(&folder).unwrap();
+		std::fs::write(folder.join("s.jsonl"), "{\"type\":\"custom-title\",\"customTitle\":\"Name\"}\n").unwrap();
+		junction(&folder, &link);
+		// moved elsewhere by a link: read while it goes on, as before
+		for (folder, ended, read) in [(&folder, false, true), (&folder, true, true), (&link, false, true), (&link, true, false)] {
+			let found = claude_transcript(&folder.join("s.jsonl"), "s", 0, ended);
+			assert_eq!((found.title.is_some(), found.whole), (read, read), "{folder:?} {ended}");
+		}
+		assert!(!claude_transcript(Path::new(r"\\server\share\s.jsonl"), "s", 0, true).whole);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
 	fn the_latest_codex_thread_name_wins() {
 		let text = r#"{"id":"a","thread_name":"first"}
 not json
@@ -524,35 +507,5 @@ not json
 		assert!(auto_review_in("approvals_reviewer = 'auto_review' # mine"));
 		assert!(!auto_review_in("approvals_reviewer = \"user\""));
 		assert!(!auto_review_in("approval_policy = \"on-request\"\n[profiles.a]\napprovals_reviewer = \"auto_review\""));
-	}
-
-	#[test]
-	fn the_transcript_says_who_sent_a_prompt() {
-		let line = |id: &str, more: &str| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"x\"}},\"promptId\":\"{id}\"{more}}}\n");
-		let human = ",\"origin\":{\"kind\":\"human\"},\"promptSource\":\"sdk\"";
-		let peer = ",\"isMeta\":true,\"origin\":{\"kind\":\"peer\",\"from\":\"y\"}";
-		let host = ",\"promptSource\":\"sdk\",\"hostSaysNotTyped\":true";
-		let file = std::env::temp_dir().join(format!("agentj-prompt-{}.jsonl", std::process::id()));
-		let read = |text: &str| {
-			std::fs::write(&file, text).unwrap();
-			claude_prompt(&file, "p1")
-		};
-		assert_eq!(read(&line("p1", human)), Some(true));
-		assert_eq!(read(&line("p1", peer)), Some(false));
-		assert_eq!(read(&line("p1", host)), Some(false));
-		// no mark, or one only read as text
-		assert_eq!(read(&line("p1", "")), None);
-		assert_eq!(read(&line("p1", ",\"isMeta\":true")), None);
-		assert_eq!(read(&line("p1", ",\"origin\":\"human\"")), None);
-		// others, another type of line, and one still being written
-		assert_eq!(read(&(line("p2", human) + "{\"type\":\"assistant\",\"promptId\":\"p1\",\"origin\":{\"kind\":\"human\"}}\n")), None);
-		assert_eq!(read(line("p1", human).trim_end()), None);
-		assert_eq!(read(&line("p2", &format!("{human},\"after\":\"p1\""))), None);
-		// what the user sent counts, wherever it comes among the lines
-		for (a, b) in [(human, peer), (peer, human)] {
-			assert_eq!(read(&(line("p1", a) + "not json p1\n" + &line("p1", b) + &line("p1", ""))), Some(true));
-		}
-		std::fs::remove_file(&file).unwrap();
-		assert_eq!(claude_prompt(&file, "p1"), None);
 	}
 }

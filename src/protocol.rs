@@ -36,7 +36,6 @@ pub const FORWARDED: &[&str] = &[
 	"tool_use_id",
 	"tool_name",
 	"turn_id",
-	"prompt_id",
 ];
 
 /// The path agentj-hook posts to for the agent named on its command line.
@@ -125,13 +124,13 @@ mod tests {
 	fn only_the_forwarded_fields_go_with_the_time_and_hash() {
 		let sent = trim(
 			&event(
-				r#"{"hook_event_name":"PreToolUse","session_id":"s","tool_use_id":"t1","tool_name":"Bash","turn_id":"t","prompt_id":"p",
+				r#"{"hook_event_name":"PreToolUse","session_id":"s","tool_use_id":"t1","tool_name":"Bash","turn_id":"t",
 				"tool_input":{"command":"cat secret.txt"},"prompt":"private","reason":"other","cwd":null}"#,
 			),
 			42,
 		);
 		let keys: Vec<&str> = sent.keys().map(String::as_str).collect();
-		assert_eq!(keys, ["hook_event_name", "session_id", "tool_use_id", "tool_name", "turn_id", "prompt_id", "ts", "call"]);
+		assert_eq!(keys, ["hook_event_name", "session_id", "tool_use_id", "tool_name", "turn_id", "ts", "call"]);
 		assert_eq!(sent["ts"], 42);
 		assert!(!serde_json::to_string(&sent).unwrap().contains("secret"));
 	}

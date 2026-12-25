@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::event::{Event, Hook};
 use super::model::{State, Tool};
+use super::windows::{is_titled, is_untitled, typed_from};
 use crate::win::window::WindowInfo;
 
 /// A session still "working" with no event for this long is shown as unknown
@@ -104,15 +105,6 @@ pub struct Finished {
 
 /// Saved as it is in `agents.json` (see `store`): fields added later need
 /// `#[serde(default)]`, so that files from older versions still load.
-/// A prompt sent to a Claude session, and the windows it may have been typed
-/// into, likeliest first.
-#[derive(Clone, Debug)]
-pub struct Sent {
-	/// Claude Code's id of it.
-	pub id: String,
-	pub windows: Vec<WindowInfo>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
 	pub tool: Tool,
@@ -121,7 +113,7 @@ pub struct Session {
 	pub cwd: Option<String>,
 	pub transcript: Option<String>,
 	/// Claude: the id of the session that started this one, as its transcript
-	/// says, if one did.
+	/// says, if one did. Empty: one did, but which cannot be read any more.
 	#[serde(default)]
 	pub parent: Option<String>,
 	/// What the events say apart from approvals (never Permission / Reviewing;
@@ -148,9 +140,11 @@ pub struct Session {
 	/// something else (`Tracker::place_by_names`). Not so until looked.
 	#[serde(skip)]
 	pub window_gone: bool,
-	/// Its last prompt, until it is known who sent it (`Tracker::prompt_read`).
+	/// Whether `window` had its name, when it placed it or since
+	/// (`Tracker::place_by_names`). None when that is not known, as for one
+	/// recorded before we started: this is not saved.
 	#[serde(skip)]
-	pub sent: Option<Sent>,
+	pub backed: Option<bool>,
 	/// A prompt has been typed into this session since we started tracking
 	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
@@ -205,7 +199,7 @@ impl Session {
 			window: None,
 			typed_in: false,
 			window_gone: false,
-			sent: None,
+			backed: None,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -269,6 +263,52 @@ impl Session {
 		}
 		self.desktop = Some(desktop.to_owned());
 		true
+	}
+
+	/// Whether `w` is a window of its app titled with its name.
+	pub fn is_app_titled(&self, w: &WindowInfo) -> bool {
+		typed_from(self.tool, &w.process) == Some(Evidence::App) && self.name.as_deref().is_some_and(|name| is_titled(w, name))
+	}
+
+	/// Whether `w`, a window there is now, is the one recorded for it, and still
+	/// its own as far as can be told: one of its app has its name, or for a
+	/// while just the app's; what a terminal is titled says nothing. Handles
+	/// are used again, so it has to be of the kind that was recorded.
+	pub fn is_own(&self, w: &WindowInfo) -> bool {
+		let terminal = self.desktop_from == Evidence::Terminal && typed_from(self.tool, &w.process) == Some(Evidence::Terminal);
+		self.window == Some(w.hwnd) && (self.is_app_titled(w) || is_untitled(self.tool, w) || terminal)
+	}
+
+	/// Whether `w` may tell where this is. For a session that another one
+	/// started, only a window of its app with its name does, and that one still
+	/// when it shows just the app's name for a while.
+	pub fn may_be_in(&self, w: &WindowInfo) -> bool {
+		let named = self.is_app_titled(w) && !is_untitled(self.tool, w);
+		self.parent.is_none() || named || (self.backed == Some(true) && self.is_own(w))
+	}
+
+	/// Forget where a session that another one started is, unless it was seen
+	/// in a window with its name, by the `windows` there are now if not before.
+	/// One recorded before we started that shows no name for a while may be its
+	/// own: that window is kept, to be known by its name later. Returns whether
+	/// the session has no place any more.
+	pub fn give_up_unbacked_place(&mut self, windows: &[WindowInfo]) -> bool {
+		let own = windows.iter().find(|w| self.is_own(w));
+		if own.is_some_and(|w| self.may_be_in(w)) {
+			self.backed = Some(true);
+		}
+		if self.backed == Some(true) {
+			return false;
+		}
+		if own.is_none_or(|w| !is_untitled(self.tool, w)) || self.backed.is_some() {
+			(self.window, self.typed_in, self.window_gone, self.backed) = (None, false, false, None);
+		}
+		self.desktop_from = Evidence::Unknown;
+		let gone = self.desktop.take().is_some();
+		if gone {
+			log::info!("{:?} {}: started by another session, and no window has its name: place given up", self.tool, self.label());
+		}
+		gone
 	}
 
 	/// Its name, or failing that its folder.

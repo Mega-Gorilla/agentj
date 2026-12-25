@@ -403,7 +403,10 @@ fn another_transcript_is_read_from_its_start() {
 	feed(&mut t, Tool::Claude, false, vec![from(LOG, 20)]);
 	assert_eq!(t.sessions[&key].title_offset, 10);
 	feed(&mut t, Tool::Claude, false, vec![from("two.jsonl", 30)]);
-	assert_eq!(t.names_due(NAME_REFRESH_MS).claude, [TranscriptDue { key, id: S.to_owned(), path: "two.jsonl".to_owned(), offset: 0 }]);
+	assert_eq!(
+		t.names_due(NAME_REFRESH_MS).claude,
+		[TranscriptDue { key, id: S.to_owned(), path: "two.jsonl".to_owned(), offset: 0, ended: false }]
+	);
 }
 
 #[test]
@@ -1312,65 +1315,207 @@ fn a_child_goes_where_the_window_of_a_parent_with_no_name_goes() {
 }
 
 /// Claude Code starts turns itself, too, as for a message of another session:
-/// the window in front then says nothing.
+/// the window in front then says nothing. Of a session another one started,
+/// only a window of the app with its name does.
 #[test]
-fn only_a_prompt_the_user_sent_shows_where_a_session_is() {
+fn only_a_window_with_its_name_shows_where_a_started_session_is() {
 	let event = |id: &str, hook, ts| Event { session_id: id.to_owned(), ..ev(hook, ts) };
-	let prompt = |id: &str, ts| Event {
-		prompt_id: Some(format!("{id}{ts}")),
-		transcript_path: Some(format!("{id}.jsonl")),
-		..event(id, "UserPromptSubmit", ts)
+	let read =
+		|parent: Option<&str>| ClaudeRead { title: Some("child".to_owned()), parent: parent.map(str::to_owned), read_to: 9, whole: true };
+	let its = at(1, window("parent", "D1"));
+	let parent = || Session { window: Some(1), ..named(Tool::Claude, "p", "parent", Some("D1")) };
+	let started = || Session { transcript: Some("c.jsonl".to_owned()), ..named(Tool::Claude, "c", "child", None) };
+	let prompt = |t: &mut Tracker, ts, front: &WindowInfo| {
+		t.apply(Tool::Claude, event("c", "Stop", ts), &[], &desktops(), false);
+		t.apply(Tool::Claude, event("c", "UserPromptSubmit", ts + 1), std::slice::from_ref(front), &desktops(), false);
 	};
 	let where_to = |t: &Tracker| {
 		let view = shown(t, "c");
 		(view.desktop, view.by_parent)
 	};
+	let on = |desktop: &str| (Some(desktop.to_owned()), None);
 	let guess = (Some("D1".to_owned()), Some("parent".to_owned()));
-	// a window another session's prompt was typed into, its name gone for a
-	// while, one of a session not known, and a terminal
-	for front in [at(2, window("Claude", "D2")), at(3, window("Somebody", "D2")), at(4, terminal("me@pc", "D2"))] {
-		let mut t = tracker(vec![
-			Session { window: Some(1), ..named(Tool::Claude, "p", "parent", Some("D1")) },
-			named(Tool::Claude, "b", "other", None),
-			child("c", "p", None),
-		]);
-		t.apply(Tool::Claude, event("b", "UserPromptSubmit", 5), &[at(2, window("other", "D2"))], &desktops(), false);
-		// by the user or not, or it cannot be read: then it stays a guess
-		for (ts, by_user, own) in [(10, Some(false), false), (20, None, false), (30, Some(true), true)] {
-			t.apply(Tool::Claude, event("c", "Stop", ts - 1), &[], &desktops(), false);
-			t.apply(Tool::Claude, prompt("c", ts), std::slice::from_ref(&front), &desktops(), false);
-			assert_eq!(where_to(&t), guess); // nothing before it is known
-			assert_eq!(shown(&t, "c").state, State::Working);
-			let due = t.prompt_due(Tool::Claude, "c").unwrap();
-			assert_eq!((due.path.as_str(), due.prompt.as_str()), ("c.jsonl", format!("c{ts}").as_str()));
-			assert_eq!(t.prompt_read(&due, by_user, &desktops()), own);
-			assert_eq!(where_to(&t), if own { (Some("D2".to_owned()), None) } else { guess.clone() }, "{by_user:?}");
-			assert!(t.prompt_due(Tool::Claude, "c").is_none() && !t.prompt_read(&due, Some(true), &desktops()));
+	let own = at(7, window("child", "D3"));
+	let fronts =
+		[at(2, window("Claude", "D2")), at(3, window("Somebody", "D2")), at(4, terminal("me@pc", "D2")), at(5, terminal("child", "D2"))];
+	for front in &fronts {
+		let windows = [front.clone(), its.clone()];
+		// a prompt before it is known that another one started it, and after
+		let mut t = tracker(vec![parent(), started()]);
+		prompt(&mut t, 10, front);
+		t.claude_read("Claude:c", "c.jsonl", read(Some("p")), 11);
+		assert!(place(&mut t, &windows));
+		assert_eq!((where_to(&t), t.sessions["Claude:c"].window), (guess.clone(), None), "{front:?}");
+		assert_eq!(t.sessions["Claude:c"].desktop_from, Evidence::Unknown);
+		prompt(&mut t, 20, front);
+		assert_eq!(where_to(&t), guess, "{front:?}");
+		assert!(!place(&mut t, &windows));
+		// its own window: by a prompt, or just open; kept once that has closed
+		for by_prompt in [true, false] {
+			let mut t = restarted(tracker(t.sessions.values().cloned().collect()));
+			if by_prompt {
+				prompt(&mut t, 30, &own);
+			} else {
+				place(&mut t, &[front.clone(), own.clone()]);
+			}
+			assert_eq!(where_to(&t), on("D3"));
+			assert!(!place(&mut t, &windows));
+			prompt(&mut t, 40, front);
+			assert_eq!(where_to(&t), on("D3"), "{front:?}");
+			// that its window had its name is not saved: after a restart, only
+			// if it has now
+			let saved = || tracker(t.sessions.values().cloned().collect());
+			let mut open = restarted(saved());
+			assert!(!place(&mut open, &[front.clone(), its.clone(), own.clone()]));
+			assert_eq!(where_to(&open), on("D3"), "{front:?}");
+			let mut closed = restarted(saved());
+			assert!(place(&mut closed, &windows));
+			assert_eq!(where_to(&closed), guess, "{front:?}");
+		}
+		// one that no other started goes by any window it may be typed into
+		let mut t = tracker(vec![parent(), started()]);
+		prompt(&mut t, 10, front);
+		t.claude_read("Claude:c", "c.jsonl", read(None), 11);
+		place(&mut t, &windows);
+		assert_eq!(where_to(&t), on("D2"), "{front:?}");
+		// saved with a wrong place, the one that started it known or not. An
+		// untitled window may be its own, but that is known once it has its name
+		for known in [Some("p"), None] {
+			let from = if front.process == "claude" { Evidence::App } else { Evidence::Terminal };
+			let wrong = Session {
+				parent: known.map(str::to_owned),
+				desktop: Some("D2".to_owned()),
+				window: Some(front.hwnd),
+				desktop_from: from,
+				..started()
+			};
+			let mut t = restarted(tracker(vec![parent(), wrong]));
+			t.claude_read("Claude:c", "c.jsonl", read(Some("p")), 11);
+			place(&mut t, &windows);
+			assert_eq!(where_to(&t), guess, "{front:?}");
+			prompt(&mut t, 20, front);
+			assert_eq!(where_to(&t), guess, "{front:?}");
+			assert_eq!(t.sessions["Claude:c"].window, (front.title == "Claude").then_some(front.hwnd));
+			place(&mut t, &[its.clone(), at(2, window("Somebody", "D2"))]);
+			assert_eq!((where_to(&t), t.sessions["Claude:c"].window), (guess.clone(), None), "{front:?}");
 		}
 	}
-	// a hook command that does not say which prompt: only its name shows it
-	let mut t = tracker(vec![named(Tool::Claude, "p", "parent", Some("D1")), child("c", "p", None)]);
-	let name = t.sessions["Claude:c"].name.clone().unwrap();
-	for (ts, title, own) in [(10, "Claude", false), (20, name.as_str(), true)] {
-		t.apply(Tool::Claude, event("c", "Stop", ts - 1), &[], &desktops(), false);
-		t.apply(Tool::Claude, event("c", "UserPromptSubmit", ts), &[at(5, window(title, "D2"))], &desktops(), false);
-		assert_eq!(where_to(&t).1.is_none(), own, "{title}");
+	// its own window goes on being that with no name for a while, prompts and all
+	let mut t = tracker(vec![parent(), Session { parent: Some("p".to_owned()), ..started() }]);
+	prompt(&mut t, 10, &own);
+	for (ts, desktop) in [(20, "D4"), (30, "D5")] {
+		let untitled = at(7, window("Claude", desktop));
+		prompt(&mut t, ts, &untitled);
+		place(&mut t, &[untitled, its.clone()]);
+		assert_eq!(where_to(&t), on(desktop));
 	}
-	// of two prompts on their way, the newer counts
-	t.apply(Tool::Claude, event("p", "Stop", 1), &[], &desktops(), false);
-	t.apply(Tool::Claude, prompt("p", 40), &[at(1, window("parent", "D3"))], &desktops(), false);
-	let old = t.prompt_due(Tool::Claude, "p").unwrap();
-	t.apply(Tool::Claude, event("p", "Stop", 49), &[], &desktops(), false);
-	t.apply(Tool::Claude, prompt("p", 50), &[at(1, window("parent", "D4"))], &desktops(), false);
-	assert!(!t.prompt_read(&old, Some(true), &desktops()));
-	let new = t.prompt_due(Tool::Claude, "p").unwrap();
-	assert!(t.prompt_read(&new, Some(true), &desktops()));
-	assert_eq!(t.sessions["Claude:p"].desktop.as_deref(), Some("D4"));
+	// named "Claude", which every untitled window seems to be
+	let mut t = tracker(vec![parent(), Session { parent: Some("p".to_owned()), ..named(Tool::Claude, "c", "Claude", None) }]);
+	prompt(&mut t, 10, &fronts[0]);
+	place(&mut t, &[fronts[0].clone(), its.clone()]);
+	assert_eq!(where_to(&t), guess);
+	// the format has changed, and which one started it cannot be read any
+	// more: "?", and a prompt from anywhere changes nothing, now or later
+	let mut t = tracker(vec![parent(), Session { parent: Some("p".to_owned()), ..started() }]);
+	t.claude_read("Claude:c", "c.jsonl", read(None), 11);
+	for ts in [20, 30] {
+		for front in &fronts {
+			prompt(&mut t, ts, front);
+			place(&mut t, &[front.clone(), its.clone()]);
+			assert_eq!(where_to(&t), (None, None));
+		}
+		t = restarted(t);
+	}
 }
 
-/// The rules for Claude app windows of the same name are not for terminals.
+/// Its window is looked for before the place is given up: the name alone would
+/// not find it again next to a namesake's.
 #[test]
-fn a_session_is_not_kept_in_a_terminal_by_the_name_of_another() {
+fn a_started_parent_keeps_its_window_when_the_one_above_is_first_read() {
+	let saved = Session { window: Some(1), transcript: Some("p.jsonl".to_owned()), ..named(Tool::Claude, "p", "parent", Some("D1")) };
+	let namesake = Session { window: Some(2), ..named(Tool::Claude, "b", "parent", Some("D2")) };
+	let top = Session { window: Some(3), ..named(Tool::Claude, "g", "top", Some("D3")) };
+	let others = [at(2, window("parent", "D2")), at(3, window("top", "D3"))];
+	let read = || ClaudeRead { title: None, parent: Some("g".to_owned()), read_to: 9, whole: true };
+	for untitled_first in [false, true] {
+		let mut t = restarted(tracker(vec![saved.clone(), namesake.clone(), top.clone(), child("c", "p", None)]));
+		t.claude_read("Claude:p", "p.jsonl", read(), 1);
+		let mut look = |title, desktop, seen| {
+			place(&mut t, &[others[0].clone(), others[1].clone(), at(1, window(title, desktop))]);
+			let view = shown(&t, "c");
+			assert_eq!((view.desktop.as_deref(), view.window), seen, "{title} {desktop}");
+			assert_eq!(shown(&t, "p").by_parent.is_none(), seen.1 == Some(1));
+		};
+		// no name for a while: with the one above, until that shows again
+		if untitled_first {
+			look("Claude", "D4", (Some("D3"), Some(3)));
+		}
+		look("parent", "D4", (Some("D4"), Some(1)));
+		look("Claude", "D5", (Some("D5"), Some(1)));
+	}
+	// that has closed while we were not there: with the one above it
+	let mut t = restarted(tracker(vec![saved, namesake, top, child("c", "p", None)]));
+	t.claude_read("Claude:p", "p.jsonl", read(), 1);
+	place(&mut t, &others);
+	assert_eq!((shown(&t, "c").desktop.as_deref(), shown(&t, "c").window), (Some("D3"), Some(3)));
+}
+
+/// A terminal is not among the app's windows, but it is there all the same.
+#[test]
+fn a_parent_goes_along_with_its_terminal_and_not_with_a_namesakes_window() {
+	let named = |id: &str| named(Tool::Claude, id, "parent", None);
+	let event = |hook, ts| Event { session_id: "p".to_owned(), ..ev(hook, ts) };
+	let prompt = |t: &mut Tracker, ts, w: &WindowInfo| {
+		t.apply(Tool::Claude, event("Stop", ts), &[], &desktops(), false);
+		t.apply(Tool::Claude, event("UserPromptSubmit", ts + 1), std::slice::from_ref(w), &desktops(), false);
+	};
+	let where_to = |t: &Tracker| (shown(t, "c").desktop.unwrap(), shown(t, "c").window);
+	let app = at(2, window("parent", "D2"));
+	let mut t = tracker(vec![named("p"), named("b"), child("c", "p", None)]);
+	prompt(&mut t, 10, &at(5, terminal("me@pc", "D1")));
+	place(&mut t, &[app.clone(), at(5, terminal("me@pc", "D1"))]);
+	assert_eq!(where_to(&t), ("D1".to_owned(), Some(5)));
+	// moved, and its title is the name of both, or the app's
+	for (title, desktop) in [("me@pc", "D3"), ("parent", "D4"), ("Claude", "D5")] {
+		place(&mut t, &[app.clone(), at(5, terminal(title, desktop))]);
+		assert_eq!(where_to(&t), (desktop.to_owned(), Some(5)));
+	}
+	// where that is cannot be told for once
+	let mine = at(5, terminal("me@pc", "D5"));
+	place(&mut t, &[app.clone(), WindowInfo { desktop: None, ..mine.clone() }]);
+	// prompts nobody typed there, the other hidden, or just after a restart
+	assert!(t.hide("Claude:b", 20).is_some());
+	prompt(&mut t, 30, &app);
+	assert_eq!(where_to(&t), ("D5".to_owned(), Some(5)));
+	let mut t = restarted(t);
+	prompt(&mut t, 40, &app);
+	assert_eq!(where_to(&t), ("D5".to_owned(), Some(5)));
+	place(&mut t, &[app.clone(), mine]);
+	assert_eq!(where_to(&t), ("D5".to_owned(), Some(5)));
+	// it has closed, its handle now that of a window of another program: then
+	// it goes by the names again
+	place(&mut t, &[app.clone(), at(5, window("Other", "D6"))]);
+	assert_eq!(where_to(&t), ("D2".to_owned(), Some(2)));
+	// nor is a terminal the window of the app it was in, which has closed
+	for title in ["me@pc", "Claude", "parent"] {
+		let mut t = tracker(t.sessions.values().cloned().collect());
+		place(&mut t, &[at(2, terminal(title, "D7"))]);
+		assert_eq!(where_to(&t), ("D2".to_owned(), Some(2)), "{title}");
+		place(&mut t, &[at(2, terminal(title, "D7")), at(9, window("parent", "D8"))]);
+		assert_eq!(where_to(&t), ("D8".to_owned(), Some(9)), "{title}");
+	}
+	// with no namesake, a window of the app with its name counts more
+	let mut t = tracker(vec![named("p"), child("c", "p", None)]);
+	prompt(&mut t, 10, &at(5, terminal("me@pc", "D1")));
+	place(&mut t, &[at(5, terminal("me@pc", "D3"))]);
+	assert_eq!(where_to(&t), ("D3".to_owned(), Some(5)));
+	place(&mut t, &[app, at(5, terminal("me@pc", "D3"))]);
+	assert_eq!(where_to(&t), ("D2".to_owned(), Some(2)));
+}
+
+/// The rules for sessions of the same name are for Claude.
+#[test]
+fn a_codex_thread_is_not_kept_in_its_window_by_the_name_of_another() {
 	let a = named(Tool::Codex, "a", "Alpha01", Some("D1"));
 	let before = Session { window: Some(5), desktop_from: Evidence::Terminal, ..named(Tool::Codex, S, "Alpha01", Some("D1")) };
 	let mut t = tracker(vec![a, before]);
@@ -1382,14 +1527,6 @@ fn a_session_is_not_kept_in_a_terminal_by_the_name_of_another() {
 	for (ts, hwnd, desktop) in [(20, 7, "D1"), (30, 8, "D3")] {
 		t.apply(Tool::Codex, ev("UserPromptSubmit", ts), &[at(hwnd, chatgpt(desktop))], &desktops(), false);
 		let s = &t.sessions[&key(Tool::Codex, S)];
-		assert_eq!((s.desktop.as_deref(), s.window), (Some(desktop), Some(hwnd)));
-	}
-	// nor for a Claude one in a terminal, which goes along with that
-	let mut t = tracker(vec![named(Tool::Claude, "b", "Alpha01", Some("D3")), named(Tool::Claude, S, "Alpha01", None)]);
-	for (ts, hwnd, desktop) in [(10, 7, "D1"), (20, 8, "D2")] {
-		t.apply(Tool::Claude, ev("Stop", ts - 1), &[], &desktops(), false);
-		t.apply(Tool::Claude, ev("UserPromptSubmit", ts), &[at(hwnd, terminal("me@pc", desktop))], &desktops(), false);
-		let s = &t.sessions[&key(Tool::Claude, S)];
 		assert_eq!((s.desktop.as_deref(), s.window), (Some(desktop), Some(hwnd)));
 	}
 }
@@ -1417,6 +1554,7 @@ fn a_session_first_heard_of_as_it_ends_still_leads_to_the_one_above() {
 	let read = |parent: &str| ClaudeRead { title: None, parent: Some(parent.to_owned()), read_to: 10, whole: true };
 	let mut t = tracker(vec![named(Tool::Claude, "g", "top", Some("D1")), child("c", "p", None)]);
 	assert!(t.apply(Tool::Claude, end(1_000, "p.jsonl"), &[], &desktops(), false));
+	assert!(t.names_due(20_000).claude.iter().all(|d| d.ended == (d.id == "p")));
 	let due = |t: &Tracker| t.names_due(20_000).claude.into_iter().find(|d| d.id == "p").map(|d| (d.path, d.offset));
 	assert_eq!(due(&t), Some(("p.jsonl".to_owned(), 0)));
 	assert!(t.claude_read("Claude:p", "p.jsonl", read("g"), 2_000));
@@ -1496,8 +1634,8 @@ fn a_child_is_only_ever_a_guess_until_something_shows_its_own_window() {
 		// to "?", with no place recorded, so that it is a guess again when
 		// that can be read
 		let (desktop, by_parent) = check(&mut t, None);
-		assert_eq!((desktop.as_deref(), by_parent), (before, None));
-		assert_eq!(t.sessions[&id].desktop.as_deref(), before);
+		assert_eq!((desktop, by_parent), (None, None));
+		assert_eq!(t.sessions[&id].desktop, None);
 		assert_eq!(check(&mut t, Some("p")), guess());
 	}
 }
@@ -1567,10 +1705,18 @@ fn what_a_transcript_says_is_kept_until_it_says_otherwise() {
 	let s = &t.sessions[&id];
 	assert_eq!((s.name.as_deref(), s.parent.as_deref(), s.title_offset), (Some("child"), Some("p"), 20));
 	// all of it read, as after a restart, and no parent in it that can be
-	// read: not known any more (a name stays: it may have come from a hook)
+	// read: only that there was one is known still (a name stays: it may have
+	// come from a hook)
 	assert!(t.claude_read(&id, "c.jsonl", read(None, None, 30, true), 4));
 	let s = &t.sessions[&id];
-	assert_eq!((s.name.as_deref(), s.parent.as_deref()), (Some("child"), None));
+	assert_eq!((s.name.as_deref(), s.parent.as_deref()), (Some("child"), Some("")));
+	assert!(!t.claude_read(&id, "c.jsonl", read(None, None, 30, true), 5));
+	assert!(t.claude_read(&id, "c.jsonl", read(None, Some("p"), 40, false), 6));
+	assert_eq!(t.sessions[&id].parent.as_deref(), Some("p"));
+	// none known, none found
+	let mut t = tracker(vec![Session { transcript: Some("c.jsonl".to_owned()), ..Session::new(Tool::Claude, "c", 0) }]);
+	assert!(!t.claude_read(&id, "c.jsonl", read(None, None, 30, true), 1));
+	assert_eq!(t.sessions[&id].parent, None);
 }
 
 #[test]
@@ -1608,7 +1754,8 @@ fn a_child_stays_with_its_parents_window_whatever_happens_to_a_namesakes() {
 			(seed >> 20) % n
 		};
 		// 1 is the parent's window, 2 the other's, 3 of a session not known
-		let mut windows = vec![at(1, window("parent", "D1")), at(2, window("parent", "D2")), at(3, window("Claude", "D3"))];
+		let its = if pick(3) == 0 { terminal } else { window };
+		let mut windows = vec![at(1, its("parent", "D1")), at(2, window("parent", "D2")), at(3, window("Claude", "D3"))];
 		let mut t =
 			tracker(vec![named(Tool::Claude, "p", "parent", None), named(Tool::Claude, "b", "parent", None), child("c", "p", None)]);
 		let mut done = Vec::new();
@@ -1618,7 +1765,7 @@ fn a_child_stays_with_its_parents_window_whatever_happens_to_a_namesakes() {
 		}
 		for step in 1..25 {
 			let ts = step * 10;
-			let what = pick(12);
+			let what = pick(13);
 			done.push(what);
 			match what {
 				0 => windows[0].desktop = Some(format!("D{}", pick(5))),
@@ -1652,6 +1799,14 @@ fn a_child_stays_with_its_parents_window_whatever_happens_to_a_namesakes() {
 					let recent = [windows[1 + pick(2) as usize].clone()];
 					t.apply(Tool::Claude, event("p", "Stop", ts), &[], &desktops(), false);
 					t.apply(Tool::Claude, event("p", "UserPromptSubmit", ts + 1), &recent, &desktops(), false);
+				}
+				// and to the child, which has no window, with any in front
+				11 => {
+					let desktop = format!("D{}", pick(5));
+					let more = [at(8, window("Somebody", &desktop)), at(9, terminal("me@pc", &desktop))];
+					let front = windows.iter().chain(&more).nth(pick(5) as usize).unwrap().clone();
+					t.apply(Tool::Claude, event("c", "Stop", ts), &[], &desktops(), false);
+					t.apply(Tool::Claude, event("c", "UserPromptSubmit", ts + 1), &[front], &desktops(), false);
 				}
 				_ => {}
 			}

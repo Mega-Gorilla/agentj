@@ -50,7 +50,7 @@ use self::event::{Event, Hook};
 pub use self::listener::serve;
 pub use self::model::{Detail, Placed, State, Tool, View};
 use self::session::Session;
-use self::tracker::{PromptDue, Tracker, TurnDue};
+use self::tracker::{Tracker, TurnDue};
 use crate::clock::now_ms;
 
 /// Per tool: how long before its hook a prompt was sent, roughly, and how far
@@ -162,44 +162,16 @@ fn on_event(tool: Tool, mut event: Event) {
 	};
 	let asks = tool == Tool::Codex && event.hook == Hook::PermissionRequest;
 	let desktops = crate::desktops::get().snapshot().ids;
-	let prompted = (event.hook == Hook::UserPromptSubmit).then(|| event.session_id.clone());
-	let (any, prompt) = {
+	let any = {
 		let mut tracker = tracker();
 		let read = read_late(&mut tracker);
-		let any = tracker.apply(tool, event, &recent, &desktops, auto_review()) || read;
-		(any, prompted.and_then(|id| tracker.prompt_due(tool, &id)))
+		tracker.apply(tool, event, &recent, &desktops, auto_review()) || read
 	};
 	if any {
 		changed();
 	}
-	if let Some(prompt) = prompt {
-		tokio::spawn(read_prompt(prompt));
-	}
 	if asks {
 		tokio::spawn(read_reviewers());
-	}
-}
-
-/// How long to wait before each look at the transcript for who sent a prompt:
-/// its line is there about 0.1 s after the hook ran.
-const PROMPT_READS_MS: [u64; 4] = [200, 800, 2_000, 5_000];
-
-/// Read who sent a prompt of a Claude session, which goes by it if the user did
-/// (`Tracker::prompt_read`).
-async fn read_prompt(due: PromptDue) {
-	let mut by_user = None;
-	for wait in PROMPT_READS_MS {
-		tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-		let (path, prompt) = (due.path.clone(), due.prompt.clone());
-		let read = tokio::task::spawn_blocking(move || names::claude_prompt(std::path::Path::new(&path), &prompt)).await;
-		by_user = read.ok().flatten();
-		if by_user.is_some() {
-			break;
-		}
-	}
-	let desktops = crate::desktops::get().snapshot().ids;
-	if tracker().prompt_read(&due, by_user, &desktops) {
-		changed();
 	}
 }
 
@@ -286,12 +258,12 @@ pub async fn maintain() {
 			.claude
 			.into_iter()
 			.map(|d| {
-				let read = names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset);
+				let read = names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset, d.ended);
 				(d.key, d.path, read)
 			})
 			.collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
-		(transcripts, codex, windows::app_windows(Tool::Claude))
+		(transcripts, codex, windows::claude_and_terminals())
 	})
 	.await;
 	let Ok((transcripts, codex, windows)) = found else { return };

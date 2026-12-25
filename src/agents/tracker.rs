@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use super::event::{Event, Hook, in_turn, next_state};
 use super::model::{Detail, State, Tool, View};
 use super::names::ClaudeRead;
-use super::session::{Evidence, REVIEW_OVERDUE_MS, Sent, Session};
-use super::windows::{CLAUDE_APP_TITLE, is_titled, typed_from};
+use super::session::{Evidence, REVIEW_OVERDUE_MS, Session};
+use super::windows::{CLAUDE_APP_TITLE, is_titled, is_untitled, typed_from};
 use crate::win::window::WindowInfo;
 
 /// The refresh key removes a Codex session with no known desktop once it has
@@ -43,6 +43,8 @@ pub struct TranscriptDue {
 	pub path: String,
 	/// How far it has been read.
 	pub offset: u64,
+	/// The session has ended.
+	pub ended: bool,
 }
 
 /// What is due to be read from disk (`Tracker::names_due`).
@@ -50,18 +52,6 @@ pub struct NamesDue {
 	pub claude: Vec<TranscriptDue>,
 	/// Whether the Codex thread names and settings are.
 	pub codex: bool,
-}
-
-/// A prompt of a Claude session of which it is to be read from the session's
-/// transcript who sent it (`Tracker::prompt_read`).
-#[derive(Debug, PartialEq)]
-pub struct PromptDue {
-	/// The session's key.
-	pub key: String,
-	/// The transcript.
-	pub path: String,
-	/// The prompt's id.
-	pub prompt: String,
 }
 
 /// A turn of a Codex thread whose reviewer is to be read from the thread's
@@ -167,31 +157,6 @@ impl Tracker {
 		others
 			.filter_map(|(_, s)| Some(Other { name: s.name.clone()?, typed_in: s.window.filter(|_| s.typed_in), ended: s.ended.is_some() }))
 			.collect()
-	}
-
-	/// The prompt of session `id` waiting to be told who sent it, if any.
-	pub fn prompt_due(&self, tool: Tool, id: &str) -> Option<PromptDue> {
-		let key = key(tool, id);
-		let s = self.sessions.get(&key)?;
-		let (path, prompt) = (s.transcript.clone()?, s.sent.as_ref()?.id.clone());
-		Some(PromptDue { key, path, prompt })
-	}
-
-	/// Whether the user sent the prompt `due`, as read from the transcript
-	/// (`None` = it does not say, nor will it): if so, that shows where the
-	/// session is. Returns whether it moved.
-	pub fn prompt_read(&mut self, due: &PromptDue, by_user: Option<bool>, desktops: &[String]) -> bool {
-		let Some(s) = self.sessions.get_mut(&due.key) else { return false };
-		let Some(sent) = s.sent.take_if(|sent| sent.id == due.prompt) else { return false };
-		if by_user == Some(false) {
-			log::info!("{:?} {}: prompt not sent by the user, no window looked for", s.tool, s.label());
-			return false;
-		}
-		let (tool, before) = (s.tool, (s.desktop.clone(), s.window));
-		let others = self.others(tool, &due.key);
-		let Some(s) = self.sessions.get_mut(&due.key) else { return false };
-		place_by_prompt(s, by_user.is_some(), &sent.windows, desktops, &others);
-		(s.desktop.clone(), s.window) != before
 	}
 
 	/// Sessions to show on the deck. `desktops` are the GUIDs of the desktops
@@ -326,21 +291,33 @@ impl Tracker {
 	/// - for one that has ended, but is above one that has not (`above_live`);
 	/// - when every window with that name is the one recorded for another.
 	///
+	/// `windows` are also those of terminals, for the Claude sessions a prompt
+	/// placed in one: such a session goes along with its terminal, but no
+	/// title makes a terminal anyone's.
+	///
+	/// A session another one started has often no window at all, and gets
+	/// prompts all the same: from that one, or when background work is done.
+	/// Any window may be in front then, so its place counts only when the
+	/// window had its name (`Session::backed`), and is given up otherwise.
+	///
 	/// A Claude window titled just "Claude" says nothing of whose it is, but
 	/// for the one recorded for a session, whose title is gone for a while. Not
 	/// even to a session of that name: a session whose place is not known is
 	/// shown as such, and a prompt says where it is.
 	pub fn place_by_names(&mut self, tool: Tool, windows: &[WindowInfo], desktops: &[String]) -> bool {
-		let names: Vec<(String, String, Option<isize>)> =
-			self.sessions.iter().filter(|(_, s)| s.tool == tool).filter_map(|(k, s)| Some((k.clone(), s.title()?, s.window))).collect();
 		let above = self.above_live();
 		let mut any = false;
+		for (_, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
+			any |= s.parent.is_some() && s.give_up_unbacked_place(windows);
+		}
+		let names: Vec<(String, String, Option<isize>)> =
+			self.sessions.iter().filter(|(_, s)| s.tool == tool).filter_map(|(k, s)| Some((k.clone(), s.title()?, s.window))).collect();
 		for (k, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
-			let its_name = |w: &WindowInfo| s.name.as_deref().is_some_and(|name| is_titled(w, name));
-			let untitled = |w: &WindowInfo| tool == Tool::Claude && w.title == CLAUDE_APP_TITLE;
+			let its_name = |w: &WindowInfo| s.is_app_titled(w);
+			let untitled = |w: &WindowInfo| is_untitled(tool, w);
 			let named = || windows.iter().filter(|w| its_name(w) && !untitled(w) && w.desktop.is_some());
 			let recorded = |w: &&WindowInfo| s.window == Some(w.hwnd);
-			let own = windows.iter().filter(recorded).find(|w| its_name(w) || untitled(w));
+			let own = windows.iter().find(|w| s.is_own(w));
 			let title = s.title();
 			let namesakes = || names.iter().filter(|(other, n, _)| tool == Tool::Claude && other != k && Some(n) == title.as_ref());
 			let shared = namesakes().next().is_some();
@@ -355,12 +332,16 @@ impl Tracker {
 			} else {
 				own
 			};
-			let before = s.window;
-			s.window_gone = own.is_none();
-			let Some(its) = its else { continue };
-			let moved = s.place(its, Evidence::App);
+			let backed = its.is_some_and(|w| its_name(w) && !untitled(w));
+			let (before, gone) = (s.window, own.is_none());
+			s.window_gone = gone;
+			let Some(its) = its.filter(|w| s.may_be_in(w)) else { continue };
+			let moved = s.place(its, typed_from(tool, &its.process).unwrap_or(Evidence::App));
+			if backed {
+				s.backed = Some(true);
+			}
 			if moved {
-				log::info!("{tool:?} {}: placed by its app window", s.label());
+				log::info!("{tool:?} {}: placed by its window", s.label());
 			}
 			any |= moved || s.window != before;
 		}
@@ -442,7 +423,13 @@ impl Tracker {
 		NamesDue {
 			claude: due(Tool::Claude)
 				.filter_map(|(k, s)| {
-					Some(TranscriptDue { key: k.clone(), id: s.id.clone(), path: s.transcript.clone()?, offset: s.title_offset })
+					Some(TranscriptDue {
+						key: k.clone(),
+						id: s.id.clone(),
+						path: s.transcript.clone()?,
+						offset: s.title_offset,
+						ended: s.ended.is_some(),
+					})
 				})
 				.collect(),
 			codex: due(Tool::Codex).next().is_some(),
@@ -484,8 +471,9 @@ impl Tracker {
 
 	/// What was read from a Claude session's transcript (`path`): its newest
 	/// title and the session that started it, if found, and how far it has been
-	/// read. No session found in all of it: none is known any more, whatever
-	/// was read, and saved, before. Returns whether its name or that session
+	/// read. No session found in all of it: which one started this is not known
+	/// any more, whatever was read, and saved, before; that one did still is
+	/// (`Session::parent`). Returns whether its name or that session
 	/// changed.
 	pub fn claude_read(&mut self, key: &str, path: &str, read: ClaudeRead, now: u64) -> bool {
 		let Some(s) = self.read_from(key, path) else { return false };
@@ -496,8 +484,13 @@ impl Tracker {
 			s.name = read.title;
 			any = true;
 		}
-		if (read.parent.is_some() || read.whole) && read.parent != s.parent {
-			s.parent = read.parent;
+		let parent = match read.parent {
+			None if read.whole && s.parent.is_some() => Some(String::new()),
+			None => s.parent.clone(),
+			found => found,
+		};
+		if parent != s.parent {
+			s.parent = parent;
 			any = true;
 		}
 		any
@@ -553,8 +546,7 @@ struct Other {
 	ended: bool,
 }
 
-/// A prompt was sent: where the session is can be told by it, at once or, for
-/// Claude Code, once its transcript says that the user sent it (`prompt_read`).
+/// A prompt was sent: it may tell where the session is (`place_by_prompt`).
 fn prompt_sent(session: &mut Session, event: &Event, recent: &[WindowInfo], desktops: &[String], others: &[Other]) {
 	let tool = session.tool;
 	session.prompted = true;
@@ -569,10 +561,7 @@ fn prompt_sent(session: &mut Session, event: &Event, recent: &[WindowInfo], desk
 		}
 		return;
 	}
-	match event.prompt_id.clone().filter(|_| tool == Tool::Claude && session.transcript.is_some()) {
-		Some(id) => session.sent = Some(Sent { id, windows: recent.to_vec() }),
-		None => place_by_prompt(session, tool == Tool::Codex, recent, desktops, others),
-	}
+	place_by_prompt(session, recent, desktops, others);
 }
 
 /// Put the session on the desktop of the window its prompt was most likely
@@ -588,38 +577,42 @@ fn prompt_sent(session: &mut Session, event: &Event, recent: &[WindowInfo], desk
 /// stays with its own window until that is known to be gone, as in
 /// `place_by_names`, which could not put it right.
 ///
-/// When it is not known that the user sent the prompt (`by_user`), it may have
-/// come from another session, with any window in front. Then a session that
-/// another one started, and that is shown where that one is, goes only to a
-/// window with its own name.
-fn place_by_prompt(session: &mut Session, by_user: bool, recent: &[WindowInfo], desktops: &[String], others: &[Other]) {
+/// Claude Code sends itself prompts too, as for a message of another session,
+/// and the hook does not say so. So a session that another one started goes
+/// only to a window of the app with its own name (`Tracker::place_by_names`).
+fn place_by_prompt(session: &mut Session, recent: &[WindowInfo], desktops: &[String], others: &[Other]) {
 	let tool = session.tool;
 	// The hook comes a moment after the prompt was sent (about 2 s for
 	// Codex), and the user may have clicked another window since, so any
 	// window in front lately that the prompt could have been typed into will
 	// do, the likeliest first.
 	let by_prompt_only = tool == Tool::Claude && !session.on_one_of(desktops);
-	let named = |w: &WindowInfo| session.name.as_deref().is_some_and(|name| is_titled(w, name));
-	let own = |w: &WindowInfo| session.window == Some(w.hwnd) && (named(w) || w.title == CLAUDE_APP_TITLE);
 	let title = session.title();
 	let shared = tool == Tool::Claude && others.iter().any(|o| title.as_deref() == Some(o.name.trim()));
-	let keeps = shared && session.desktop_from != Evidence::Terminal && session.window.is_some() && !session.window_gone;
-	let only_named = by_prompt_only && session.parent.is_some() && !by_user;
+	let keeps = shared && session.window.is_some() && !session.window_gone;
+	let backed = |w: &WindowInfo| session.is_app_titled(w) && !is_untitled(tool, w);
 	let could_be = |w: &&WindowInfo| {
+		if !session.may_be_in(w) {
+			return false;
+		}
 		if keeps {
-			return own(w);
+			return session.is_own(w);
 		}
 		let anothers = |o: &Other| {
 			!o.ended && is_titled(w, &o.name) && (!by_prompt_only || session.name.as_ref() != Some(&o.name) || o.typed_in == Some(w.hwnd))
 		};
-		!others.iter().any(anothers) && (!only_named || named(w))
+		!others.iter().any(anothers)
 	};
 	let mut windows = recent.iter().filter(|w| typed_from(tool, &w.process).is_some() && w.desktop.is_some());
 	let typed_in = windows.find(could_be).and_then(|w| Some((w.desktop.as_deref()?, typed_from(tool, &w.process)?, w)));
 	let label = session.label();
 	match (typed_in, recent.first()) {
 		(Some((desktop, evidence, window)), _) => {
+			let (before, backed) = (session.window, backed(window));
 			let moved = session.place(window, evidence);
+			if session.window == Some(window.hwnd) && (backed || session.window != before) {
+				session.backed = Some(backed);
+			}
 			session.typed_in |= session.window == Some(window.hwnd);
 			if !moved && session.desktop.as_deref() != Some(desktop) {
 				log::info!(
