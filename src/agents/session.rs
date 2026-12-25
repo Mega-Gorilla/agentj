@@ -135,6 +135,10 @@ pub struct Session {
 	/// we started: that it only has its name says less (`place_by_prompt`).
 	#[serde(skip)]
 	pub typed_in: bool,
+	/// `window` was still open when last looked, titled with its name or, for
+	/// the Claude app, with none (`Tracker::place_by_names`).
+	#[serde(skip)]
+	pub window_open: bool,
 	/// A prompt has been typed into this session since we started tracking
 	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
@@ -188,6 +192,7 @@ impl Session {
 			desktop_from: Evidence::Unknown,
 			window: None,
 			typed_in: false,
+			window_open: false,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -244,6 +249,7 @@ impl Session {
 		if window.hwnd != 0 && self.window != Some(window.hwnd) {
 			self.window = Some(window.hwnd);
 			self.typed_in = false;
+			self.window_open = evidence == Evidence::App;
 		}
 		if self.desktop.as_deref() == Some(desktop) {
 			return false;
