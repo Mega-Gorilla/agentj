@@ -117,7 +117,9 @@ their desktop is known. Other Claude sessions may show "?" too, until you send a
 window is titled just "Claude", or when another session has the same name.
 Window titles cannot tell Claude sessions of the same name apart. So a press may go to the right desktop
 but bring the window of another session of that name to the front. Now and then, one may also get the number of the
-other's desktop. Different names avoid both.
+other's desktop. One that you close and open again in another window may keep the number of the desktop it was on: press
+**Hide** on the one of that name you no longer use, then send a prompt in the one you opened. Different names avoid all
+of this.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last

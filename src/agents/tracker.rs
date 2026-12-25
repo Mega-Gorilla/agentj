@@ -272,22 +272,20 @@ impl Tracker {
 	/// by name (`windows::is_titled`): a Claude window titled with the session
 	/// name, a ChatGPT window showing the Codex thread. Returns whether there
 	/// is anything new to show or save: one has moved, or is in another window
-	/// on the same desktop. Not where the name does not tell whose window it
-	/// is, and what is recorded stays:
-	/// - when windows with that name sit on different desktops;
-	/// - for a Claude session with no place recorded on any of `desktops`
-	///   (GUIDs of those there are now), when another has the same name: one
-	///   that another session started may well have no window at all. Also
-	///   when that other one has ended, for as long as it is kept: one hidden
-	///   by hand still has its window;
-	/// - for one that has ended, but is above one that has not (`above_live`),
-	///   when another has the same name;
-	/// - for any other Claude session, when another has the same name, and its
-	///   own window is still open, titled just "Claude", or every window with
-	///   that name is the one recorded for another.
+	/// on the same desktop. Of several windows with its name, all on one
+	/// desktop, it stays with the one recorded: the others may be another
+	/// session's. When they sit on different desktops, what is recorded stays.
 	///
-	/// Of several windows with its name, all on one desktop, it stays with the
-	/// one recorded: the others may be another session's.
+	/// When another Claude session has the same name, also one that has ended,
+	/// for as long as it is kept (one hidden by hand still has its window), the
+	/// name does not tell whose window it is. A session then goes along with
+	/// the window recorded for it, wherever the others are, as long as that is
+	/// titled with its name. Otherwise what is recorded stays:
+	/// - with no place on any of `desktops` (GUIDs of those there are now): one
+	///   that another session started may well have no window at all;
+	/// - for one that has ended, but is above one that has not (`above_live`);
+	/// - while its own window is open, titled just "Claude";
+	/// - when every window with that name is the one recorded for another.
 	///
 	/// A Claude window titled just "Claude" says nothing of whose it is, not
 	/// even to a session of that name: a session whose place is not known is
@@ -305,14 +303,16 @@ impl Tracker {
 			let title = s.title();
 			let namesakes = || names.iter().filter(|(other, n, _)| tool == Tool::Claude && other != k && Some(n) == title.as_ref());
 			let shared = namesakes().next().is_some();
-			if !named().all(|w| w.desktop == first.desktop) || (shared && !(s.ended.is_none() && s.on_one_of(desktops))) {
-				continue;
-			}
+			let one_desktop = named().all(|w| w.desktop == first.desktop);
 			let before = s.window;
 			let recorded = |w: &&WindowInfo| before == Some(w.hwnd);
 			let anothers = |w: &WindowInfo| namesakes().any(|(_, _, window)| *window == Some(w.hwnd));
-			let open_untitled = shared && windows.iter().filter(recorded).any(untitled);
-			let its = named().find(recorded).or_else(|| named().find(|w| !open_untitled && !anothers(w)));
+			let its = if shared {
+				let known = s.ended.is_none() && s.on_one_of(desktops) && !windows.iter().filter(recorded).any(untitled);
+				named().find(recorded).or_else(|| named().find(|w| one_desktop && known && !anothers(w)))
+			} else {
+				named().find(recorded).or(Some(first)).filter(|_| one_desktop)
+			};
 			let Some(its) = its else { continue };
 			let moved = s.place(its, Evidence::App);
 			if moved {
@@ -504,7 +504,8 @@ impl Tracker {
 /// A prompt was sent: put the session on the desktop of the window it was
 /// most likely typed into, of those in front around then (`recent`). `others`
 /// are the names of the tool's other sessions, and the windows their prompts
-/// were typed into: a window titled with one of those names is that session's.
+/// were typed into: a window titled with one of those names is that session's,
+/// unless it is the one recorded for this session, titled with its own name.
 /// But a Claude session with no place on any of `desktops` that has the same
 /// name is not put anywhere by it (`Tracker::place_by_names`), so for that one
 /// only that very window is another's. That the other was put there by the name
@@ -522,13 +523,14 @@ fn place_by_prompt(session: &mut Session, event: &Event, recent: &[WindowInfo], 
 	// window in front lately that the prompt could have been typed into will
 	// do, the likeliest first.
 	let by_prompt_only = tool == Tool::Claude && !session.on_one_of(desktops);
+	let own = |w: &WindowInfo| session.window == Some(w.hwnd) && session.name.as_deref().is_some_and(|name| is_titled(w, name));
 	let typed_in = recent.iter().find_map(|w| {
 		let evidence = typed_from(tool, &w.process)?;
 		let desktop = w.desktop.as_deref()?;
 		let anothers = |(name, window): &(String, Option<isize>)| {
 			is_titled(w, name) && (!by_prompt_only || session.name.as_ref() != Some(name) || *window == Some(w.hwnd))
 		};
-		(!others.iter().any(anothers)).then_some((desktop, evidence, w))
+		(own(w) || !others.iter().any(anothers)).then_some((desktop, evidence, w))
 	});
 	let label = session.label();
 	match (typed_in, recent.first()) {

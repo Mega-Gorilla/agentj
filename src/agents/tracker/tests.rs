@@ -1164,6 +1164,45 @@ fn a_parent_is_not_taken_to_the_desktop_of_a_namesake() {
 }
 
 #[test]
+fn a_parent_with_a_namesake_goes_along_with_its_own_window() {
+	let in_window = |id: &str, desktop: &str, hwnd| Session { window: Some(hwnd), ..named(Tool::Claude, id, "parent", Some(desktop)) };
+	let start = |desktop: &str| tracker(vec![in_window("p", desktop, 1), in_window("b", "D2", 2), child("c", "p", None)]);
+	let others = at(2, window("parent", "D2"));
+	let where_to = |t: &Tracker| {
+		let view = shown(t, "c");
+		(view.desktop.unwrap(), view.window)
+	};
+	// moved while the other's stays open, also after it was hidden by hand, or
+	// with the desktop it was on gone
+	for (hidden, before) in [(false, "D1"), (true, "D1"), (false, "gone")] {
+		let mut t = start(before);
+		if hidden {
+			assert!(t.hide("Claude:p", 20).is_some());
+		}
+		assert!(place(&mut t, &[others.clone(), at(1, window("parent", "D3"))]));
+		assert_eq!(where_to(&t), ("D3".to_owned(), Some(1)), "{hidden} {before}");
+		assert_eq!(t.sessions["Claude:b"].desktop.as_deref(), Some("D2"));
+	}
+	// a prompt typed into it is not taken for one typed into a window that was
+	// in front before
+	let mut t = start("D1");
+	let prompt = Event { session_id: "p".to_owned(), ..ev("UserPromptSubmit", 10) };
+	let recent = [at(1, window("parent", "D1")), at(7, window("Claude", "D5"))];
+	t.apply(Tool::Claude, prompt, &recent, &desktops(), false);
+	assert_eq!(where_to(&t), ("D1".to_owned(), Some(1)));
+	// opened again in the window of the other: that shows once the other is
+	// hidden and a prompt is sent (the README says so)
+	let its = |hook, ts| Event { session_id: "p".to_owned(), ..ev(hook, ts) };
+	for (ts, hidden, desktop) in [(20, false, "D1"), (40, true, "D2")] {
+		assert_eq!(hidden, hidden && t.hide("Claude:b", 30).is_some());
+		t.apply(Tool::Claude, its("Stop", ts - 1), &[], &desktops(), false);
+		t.apply(Tool::Claude, its("UserPromptSubmit", ts), std::slice::from_ref(&others), &desktops(), false);
+		place(&mut t, std::slice::from_ref(&others));
+		assert_eq!(where_to(&t).0, desktop, "{hidden}");
+	}
+}
+
+#[test]
 fn refresh_finds_the_chatgpt_window_that_shows_a_thread_now() {
 	// two threads of a name, a prompt typed into the window of each; the first
 	// is hidden, and the other one opened in its window
