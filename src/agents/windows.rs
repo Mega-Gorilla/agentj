@@ -121,13 +121,13 @@ pub(super) fn pick_window(view: &View, desktop: &str, remembered: Option<&Window
 	let here = |w: &&WindowInfo| w.desktop.as_deref() == Some(desktop);
 	let untitled = || windows.iter().filter(here).find(|w| w.title == CLAUDE_APP_TITLE);
 	let guess = view.by_parent.is_some();
+	let remembered = remembered.filter(here).filter(|w| is_still(view.tool, view.window_from, w));
 	let titled = |name: &str| {
 		let named = || windows.iter().filter(here).filter(|w| is_titled(w, name) && !(guess && w.title == CLAUDE_APP_TITLE));
 		let its = || named().find(|w| guess && remembered.is_some_and(|r| r.hwnd == w.hwnd));
 		its().or_else(|| named().next())
 	};
-	let known =
-		view.title.as_deref().and_then(titled).or_else(|| remembered.filter(here).filter(|w| is_still(view.tool, view.window_from, w)));
+	let known = view.title.as_deref().and_then(titled).or(remembered);
 	let any = || if view.tool == Tool::Claude { untitled() } else { None }.or_else(|| windows.iter().find(here));
 	known.or_else(|| if guess { None } else { any() }).map(|w| w.hwnd)
 }
@@ -240,6 +240,10 @@ mod tests {
 		assert_eq!(pick_window(&view, "D2", Some(&windows[1]), &windows), Some(6));
 		assert_eq!(pick_window(&view, "D2", Some(&windows[2]), &windows), Some(5));
 		assert_eq!(pick_window(&view, "D2", None, &windows), Some(5));
+		// not the one with the handle of the terminal it was seen in
+		let was = |window_from| View { window_from, ..view.clone() };
+		assert_eq!(pick_window(&was(Evidence::Terminal), "D2", Some(&windows[1]), &windows), Some(5));
+		assert_eq!(pick_window(&was(Evidence::App), "D2", Some(&windows[1]), &windows), Some(6));
 		// a parent called "Claude": any window may be titled just that
 		let view = View { title: Some(CLAUDE_APP_TITLE.to_owned()), ..view };
 		let windows = [at(5, window(CLAUDE_APP_TITLE, "D2")), at(6, window("Claude — Claude", "D2"))];

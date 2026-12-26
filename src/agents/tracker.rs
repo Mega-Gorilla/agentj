@@ -180,7 +180,7 @@ impl Tracker {
 				let (state, since) = s.shown(now, codex_auto_review);
 				let (mut window, mut by_parent, mut title) = ((s.window, s.desktop_from), None, Some(s.label()));
 				let (desktop, placed_by) = if s.on_one_of(desktops) {
-					(s.desktop.clone(), s.desktop_from.label())
+					(s.desktop.clone(), s.placed_by())
 				} else if let Some(desktop) = s.desktop.is_none().then(|| self.namesake_desktop(s)).flatten() {
 					(Some(desktop), "Claude namesake")
 				} else if let Some(parent) = self.placed_ancestor(s, desktops) {
@@ -190,7 +190,7 @@ impl Tracker {
 					title = parent.title();
 					(parent.desktop.clone(), "Parent session")
 				} else {
-					(s.desktop.clone(), s.desktop_from.label())
+					(s.desktop.clone(), s.placed_by())
 				};
 				let detail = Detail {
 					folder: s.folder(),
@@ -288,9 +288,10 @@ impl Tracker {
 	/// by name (`windows::is_titled`): a Claude window titled with the session
 	/// name, a ChatGPT window showing the Codex thread. Returns whether there
 	/// is anything new to show or save: one has moved, or is in another window
-	/// on the same desktop. Of several windows with its name, all on one
-	/// desktop, it stays with the one recorded: the others may be another
-	/// session's. When they sit on different desktops, what is recorded stays.
+	/// on the same desktop, also when that has the handle of the one before.
+	/// Of several windows with its name, all on one desktop, it stays with the
+	/// one recorded: the others may be another session's. When they sit on
+	/// different desktops, what is recorded stays.
 	///
 	/// When another Claude session has the same name, also one that has ended,
 	/// for as long as it is kept (one hidden by hand still has its window), the
@@ -318,9 +319,11 @@ impl Tracker {
 	/// shown as such, and a prompt says where it is.
 	pub fn place_by_names(&mut self, tool: Tool, windows: &[WindowInfo], desktops: &[String]) -> bool {
 		let above = self.above_live();
-		let mut any = false;
+		let before: HashMap<String, _> = self.sessions.iter().map(|(k, s)| (k.clone(), s.placement())).collect();
 		for (_, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
-			any |= s.parent.is_some() && s.give_up_unbacked_place(windows);
+			if s.parent.is_some() {
+				s.give_up_unbacked_place(windows);
+			}
 		}
 		let recorded = |s: &Session| windows.iter().find(|w| s.is_recorded(w)).map(|w| w.hwnd);
 		let names: Vec<(String, String, Option<isize>)> =
@@ -345,19 +348,17 @@ impl Tracker {
 				own
 			};
 			let backed = its.is_some_and(|w| its_name(w) && !untitled(w));
-			let (before, gone) = (s.window, own.is_none());
+			let gone = own.is_none();
 			s.window_gone = gone;
 			let Some(its) = its.filter(|w| s.may_be_in(w)) else { continue };
-			let moved = s.place(its, typed_from(tool, &its.process).unwrap_or(Evidence::App));
+			if s.place(its, typed_from(tool, &its.process).unwrap_or(Evidence::App)) {
+				log::info!("{tool:?} {}: placed by its window", s.label());
+			}
 			if backed {
 				s.backed = Some(true);
 			}
-			if moved {
-				log::info!("{tool:?} {}: placed by its window", s.label());
-			}
-			any |= moved || s.window != before;
 		}
-		any
+		self.sessions.iter().any(|(k, s)| before.get(k) != Some(&s.placement()))
 	}
 
 	/// Remove sessions that look closed, for the refresh key. Returns their
@@ -623,12 +624,14 @@ fn place_by_prompt(session: &mut Session, recent: &[WindowInfo], desktops: &[Str
 	let label = session.label();
 	match (typed_in, recent.first()) {
 		(Some((desktop, evidence, window)), _) => {
-			let (before, backed) = (session.window, backed(window));
+			let (known, backed) = (session.is_recorded(window), backed(window));
 			let moved = session.place(window, evidence);
-			if session.window == Some(window.hwnd) && (backed || session.window != before) {
-				session.backed = Some(backed);
+			if session.is_recorded(window) {
+				session.typed_in = true;
+				if backed || !known {
+					session.backed = Some(backed);
+				}
 			}
-			session.typed_in |= session.window == Some(window.hwnd);
 			if !moved && session.desktop.as_deref() != Some(desktop) {
 				log::info!(
 					"{tool:?} {label}: {:?} {:?} is weaker evidence than what placed it, desktop kept",

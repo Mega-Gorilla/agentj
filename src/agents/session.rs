@@ -125,7 +125,8 @@ pub struct Session {
 	pub last: u64,
 	/// Virtual desktop GUID.
 	pub desktop: Option<String>,
-	/// What `desktop` rests on.
+	/// What `desktop` rests on, and so of what kind `window` was. Kept with
+	/// `window` when the desktop is given up (`give_up_unbacked_place`).
 	#[serde(default)]
 	pub desktop_from: Evidence,
 	/// Handle of the window that placed it: the one its last prompt was typed
@@ -249,11 +250,10 @@ impl Session {
 	/// was stronger evidence. Returns whether it moved.
 	pub fn place(&mut self, window: &WindowInfo, evidence: Evidence) -> bool {
 		let Some(desktop) = window.desktop.as_deref() else { return false };
-		if evidence < self.desktop_from {
+		if self.desktop.is_some() && evidence < self.desktop_from {
 			return false;
 		}
-		let same = self.window == Some(window.hwnd) && (self.desktop_from == evidence || self.desktop_from == Evidence::Unknown);
-		if window.hwnd != 0 && !same {
+		if window.hwnd != 0 && !self.is_recorded(window) {
 			self.window = Some(window.hwnd);
 			self.typed_in = false;
 			self.window_gone = false;
@@ -266,13 +266,24 @@ impl Session {
 		true
 	}
 
+	/// What is saved of where it is.
+	pub fn placement(&self) -> (Option<String>, Evidence, Option<isize>) {
+		(self.desktop.clone(), self.desktop_from, self.window)
+	}
+
+	/// What `desktop` rests on, as shown.
+	pub fn placed_by(&self) -> &'static str {
+		if self.desktop.is_some() { self.desktop_from } else { Evidence::Unknown }.label()
+	}
+
 	/// Whether `w` is a window of its app titled with its name.
 	pub fn is_app_titled(&self, w: &WindowInfo) -> bool {
 		typed_from(self.tool, &w.process) == Some(Evidence::App) && self.name.as_deref().is_some_and(|name| is_titled(w, name))
 	}
 
 	/// Whether `w`, a window there is now, is the one recorded for it, as far as
-	/// its handle and its kind tell (`is_still`).
+	/// its handle and its kind tell (`is_still`). The handle alone says nothing:
+	/// that of a closed window is used again.
 	pub fn is_recorded(&self, w: &WindowInfo) -> bool {
 		self.window == Some(w.hwnd) && is_still(self.tool, self.desktop_from, w)
 	}
@@ -295,25 +306,24 @@ impl Session {
 	/// Forget where a session that another one started is, unless it was seen
 	/// in a window with its name, by the `windows` there are now if not before.
 	/// One recorded before we started that shows no name for a while may be its
-	/// own: that window is kept, to be known by its name later. Returns whether
-	/// the session has no place any more.
-	pub fn give_up_unbacked_place(&mut self, windows: &[WindowInfo]) -> bool {
+	/// own: that window is kept, to be known by its name later.
+	pub fn give_up_unbacked_place(&mut self, windows: &[WindowInfo]) {
 		let own = windows.iter().find(|w| self.is_own(w));
 		if own.is_some_and(|w| self.may_be_in(w)) {
 			self.backed = Some(true);
 		}
 		if self.backed == Some(true) {
-			return false;
+			return;
 		}
-		if own.is_none_or(|w| !is_untitled(self.tool, w)) || self.backed.is_some() {
+		if own.is_some_and(|w| is_untitled(self.tool, w)) && self.backed.is_none() {
+			self.desktop_from = Evidence::App;
+		} else {
 			(self.window, self.typed_in, self.window_gone, self.backed) = (None, false, false, None);
+			self.desktop_from = Evidence::Unknown;
 		}
-		self.desktop_from = Evidence::Unknown;
-		let gone = self.desktop.take().is_some();
-		if gone {
+		if self.desktop.take().is_some() {
 			log::info!("{:?} {}: started by another session, and no window has its name: place given up", self.tool, self.label());
 		}
-		gone
 	}
 
 	/// The id of the session that started this one, if that can be told.

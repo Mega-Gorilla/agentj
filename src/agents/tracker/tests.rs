@@ -560,7 +560,8 @@ fn an_untitled_window_places_no_session() {
 	let windows = [window("Alpha01", "D3"), window(CLAUDE_APP_TITLE, "D1")];
 	// not even the only one without a window of its own: the window may be of
 	// a session not heard of
-	let mut t = tracker(vec![named(Tool::Claude, "a", "Alpha01", Some("D3")), named(Tool::Claude, "b", "Deck", None)]);
+	let placed = Session { desktop_from: Evidence::App, ..named(Tool::Claude, "a", "Alpha01", Some("D3")) };
+	let mut t = tracker(vec![placed, named(Tool::Claude, "b", "Deck", None)]);
 	assert!(!place(&mut t, &windows));
 	assert_eq!(t.sessions["Claude:b"].desktop, None);
 	// a prompt sent from it says that it is this one's
@@ -1606,14 +1607,55 @@ fn a_window_a_prompt_was_typed_into_stays_that_while_its_place_is_in_doubt() {
 	};
 	prompt(&mut t, "c", &untitled);
 	t.claude_read("Claude:c", "c.jsonl", ClaudeRead { title: None, parent: Some("p".to_owned()), read_to: 9, whole: true }, 11);
-	place(&mut t, &[untitled]);
+	assert!(place(&mut t, &[untitled]));
 	assert_eq!(t.sessions["Claude:c"].desktop, None);
+	assert_eq!(shown(&t, "c").detail.placed_by, "Unknown");
+	// a terminal is not that window, though it has its handle now
+	let mut closed = tracker(t.sessions.values().cloned().collect());
+	prompt(&mut closed, "b", &at(5, terminal("child", "D2")));
+	assert_eq!(closed.sessions["Claude:b"].desktop.as_deref(), Some("D2"));
+	// the window is forgotten once it is gone, which is to be saved
+	assert!(place(&mut closed, &[]));
+	assert_eq!(closed.sessions["Claude:c"].window, None);
 	// it has its name again: a prompt of the namesake is not from there
 	let its = at(5, window("child", "D1"));
 	place(&mut t, std::slice::from_ref(&its));
 	assert_eq!(t.sessions["Claude:c"].desktop.as_deref(), Some("D1"));
 	prompt(&mut t, "b", &its);
 	assert_eq!(t.sessions["Claude:b"].desktop, None);
+	// of what kind it was is known from now on, if an old file did not say
+	let old = Session { window: Some(5), ..child("c", "p", Some("D1")) };
+	let mut t = tracker(vec![old]);
+	assert!(place(&mut t, &[at(5, window(CLAUDE_APP_TITLE, "D1"))]));
+	assert_eq!(t.sessions["Claude:c"].placement(), (None, Evidence::App, Some(5)));
+}
+
+/// The handle of a closed terminal may be that of the session's own window on
+/// the same desktop: what was recorded of the kind is to be saved then.
+#[test]
+fn a_window_of_another_kind_with_the_same_handle_is_recorded_as_that() {
+	let prompt_in = |t: &mut Tracker, ts, w: WindowInfo| {
+		t.apply(Tool::Claude, ev("Stop", ts), &[], &desktops(), false);
+		t.apply(Tool::Claude, ev("UserPromptSubmit", ts + 1), &[w], &desktops(), false);
+	};
+	let mut t = tracker(vec![named(Tool::Claude, S, "alpha", None)]);
+	prompt_in(&mut t, 10, at(5, terminal("me@pc", "D1")));
+	assert_eq!(t.sessions[&key(Tool::Claude, S)].desktop_from, Evidence::Terminal);
+	let own = at(5, window("alpha", "D1"));
+	assert!(place(&mut t, std::slice::from_ref(&own)));
+	assert!(!place(&mut t, &[own]));
+	// so that it is known after a restart, also while it has no name
+	let mut t = restarted(t);
+	assert!(place(&mut t, &[at(5, window(CLAUDE_APP_TITLE, "D3"))]));
+	assert_eq!(t.sessions[&key(Tool::Claude, S)].desktop.as_deref(), Some("D3"));
+	// a terminal with that handle counts less, so no prompt was typed there
+	prompt_in(&mut t, 20, at(5, terminal("me@pc", "D2")));
+	let s = &t.sessions[&key(Tool::Claude, S)];
+	assert_eq!((s.desktop.as_deref(), s.desktop_from, s.typed_in), (Some("D3"), Evidence::App, false));
+	// but it does count when only the window is known, not where it is
+	let mut s = Session { desktop: None, ..s.clone() };
+	assert!(s.place(&at(6, terminal("me@pc", "D2")), Evidence::Terminal));
+	assert_eq!((s.window, s.desktop_from), (Some(6), Evidence::Terminal));
 }
 
 /// The rules for sessions of the same name are for Claude.
