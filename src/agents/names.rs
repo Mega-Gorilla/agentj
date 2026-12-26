@@ -1,6 +1,7 @@
 //! What the agents' own files say: session names (Claude Code's transcript
-//! title, Codex's thread names) and whether Codex sends approval requests to
-//! its automatic reviewer (the config file, and each thread's transcript).
+//! title, Codex's thread names), which session started a Claude Code one, and
+//! whether Codex sends approval requests to its automatic reviewer (the config
+//! file, and each thread's transcript).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -8,6 +9,20 @@ use std::path::{Component, Path, Prefix};
 
 use crate::paths;
 use crate::win::file::open_here;
+
+/// What a part of a Claude Code transcript says.
+#[derive(Debug, PartialEq)]
+pub struct ClaudeRead {
+	/// The newest `customTitle`.
+	pub title: Option<String>,
+	/// The id of the session that started this one.
+	pub parent: Option<String>,
+	/// Where to carry on next time: after the last complete line.
+	pub read_to: u64,
+	/// It was read from its start, not just what was added: no `parent` then
+	/// means that the transcript names none, or none that can be read.
+	pub whole: bool,
+}
 
 /// Whether `path` is that of a transcript in `folder`, by the paths alone.
 fn is_transcript_in(path: &Path, folder: &Path) -> bool {
@@ -36,17 +51,24 @@ fn parts(path: &Path) -> Option<Vec<String>> {
 	(parts.len() >= 2 && !parts[0].is_empty() && parts[1].is_empty()).then_some(parts)
 }
 
-/// Newest `customTitle` in a Claude Code transcript from byte `offset` on, and
-/// the offset to carry on from next time (after the last complete line). The
+/// Read the transcript of Claude Code session `id` from byte `offset` on. The
 /// title can be anywhere in the file, so the first call reads all of it and
 /// later calls only what was added.
-pub fn claude_title(path: &Path, mut offset: u64) -> (Option<String>, u64) {
-	let Ok(file) = std::fs::File::open(path) else { return (None, offset) };
+///
+/// Any program of this computer can tell the listener a path. That of a session
+/// that has `ended`, which may be all that was ever heard of it, is opened only
+/// on this computer, with no link followed (`open_here`).
+pub fn claude_transcript(path: &Path, id: &str, mut offset: u64, ended: bool) -> ClaudeRead {
+	let file = if ended { open_here(path).ok().flatten() } else { std::fs::File::open(path).ok() };
+	let Some(file) = file else { return ClaudeRead { title: None, parent: None, read_to: offset, whole: false } };
 	if file.metadata().map(|m| m.len()).unwrap_or(0) < offset {
 		offset = 0; // replaced by a shorter file
 	}
-	let mut title = None;
-	let end = each_line(&file, offset, |line| {
+	let (mut title, mut parent) = (None, None);
+	let read_to = each_line(&file, offset, |line| {
+		if let Some(found) = started_by(line, id).filter(|found| !found.is_empty() || parent.is_none()) {
+			parent = Some(found);
+		}
 		if line.windows(14).any(|w| w == b"\"custom-title\"")
 			&& let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
 			&& value.get("type").and_then(|t| t.as_str()) == Some("custom-title")
@@ -55,7 +77,32 @@ pub fn claude_title(path: &Path, mut offset: u64) -> (Option<String>, u64) {
 			title = Some(t.to_owned());
 		}
 	});
-	(title, end.unwrap_or(offset))
+	// nothing complete in it yet says nothing
+	let whole = offset == 0 && read_to.as_ref().is_ok_and(|to| *to > 0);
+	ClaudeRead { title, parent, read_to: read_to.unwrap_or(offset), whole }
+}
+
+/// The session that started session `id`, if a line of its transcript says so:
+/// Claude Code writes, first of all and again when it compacts, which sessions
+/// one comes from. Of those only the one that launched this very session
+/// counts: a fork's record also has who launched the session it was forked
+/// from. Empty when one did, but not one that can be told: Claude Code itself
+/// does not always know. This is its own format, which may change: then the
+/// parent is just not known.
+fn started_by(line: &[u8], id: &str) -> Option<String> {
+	// the type comes first; most lines are long and of other types
+	let start = &line[..line.len().min(256)];
+	if !start.windows(14).any(|w| w == b"\"derived-from\"") {
+		return None;
+	}
+	let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+	if value.get("type")?.as_str()? != "derived-from" {
+		return None;
+	}
+	let text = |entry: &serde_json::Value, key: &str| entry.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+	let launched = |e: &&serde_json::Value| text(e, "via").as_deref() == Some("launch") && text(e, "started").as_deref() == Some(id);
+	let parents = value.get("sessions")?.as_array()?.iter().filter(launched);
+	parents.map(|e| text(e, "id").filter(|parent| parent != id).unwrap_or_default()).min_by_key(String::is_empty)
 }
 
 /// Hand each complete line from byte `offset` on to `read`. Returns the offset
@@ -214,6 +261,10 @@ mod tests {
 		}
 		std::fs::write(&path, &text).unwrap();
 
+		let claude_title = |path: &Path, offset| {
+			let read = claude_transcript(path, "s", offset, false);
+			(read.title, read.read_to)
+		};
 		let (title, offset) = claude_title(&path, 0);
 		assert_eq!(title.as_deref(), Some("First"));
 		assert_eq!(offset, text.len() as u64);
@@ -245,6 +296,64 @@ mod tests {
 
 	fn read(path: &Path, turn: &str, steps: &[u64]) -> Option<bool> {
 		reviewer_from(&std::fs::File::open(path).unwrap(), turn, steps).unwrap()
+	}
+
+	#[test]
+	fn a_transcript_says_which_session_started_it() {
+		let from = |entries: &str| format!("{{\"type\":\"derived-from\",\"v\":1,\"sessionId\":\"s\",\"sessions\":[{entries}]}}");
+		let entry = |id: &str, via: &str| format!("{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"{via}\"}}");
+		let launch = |id: &str, started: &str| {
+			format!("{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"launch\",\"started\":\"{started}\"}}")
+		};
+		let parent = |line: &str| started_by(line.as_bytes(), "s");
+		assert_eq!(parent(&from(&launch("p", "s"))).as_deref(), Some("p"));
+		// said again after compacting
+		assert_eq!(parent(&from(&[launch("p", "s"), entry("s", "compact")].join(","))).as_deref(), Some("p"));
+		// a fork also has who started the session it comes from
+		assert_eq!(parent(&from(&[launch("q", "other"), entry("other", "fork"), launch("p", "s")].join(","))).as_deref(), Some("p"));
+		assert_eq!(parent(&from(&[launch("q", "other"), entry("other", "fork")].join(","))), None);
+		// resumed or compacted only: nobody started it
+		assert_eq!(parent(&from(&entry("s", "resume"))), None);
+		// one did, but it does not say which: an unknown one, or in a way not
+		// known here
+		let unknown = "{\"type\":\"unknown\",\"id\":null,\"via\":\"launch\",\"started\":\"s\"}";
+		let renamed = "{\"session\":\"p\",\"via\":\"launch\",\"started\":\"s\"}";
+		for entry in [unknown, renamed, &launch("s", "s")] {
+			assert_eq!(parent(&from(entry)).as_deref(), Some(""), "{entry}");
+			for entries in [[entry, &launch("p", "s")], [&launch("p", "s"), entry]] {
+				assert_eq!(parent(&from(&entries.join(","))).as_deref(), Some("p"), "{entries:?}");
+			}
+		}
+		assert_eq!(parent(&from(&unknown.replace("\"s\"", "\"other\""))), None);
+		assert_eq!(parent("{\"type\":\"user\",\"text\":\"\\\"derived-from\\\"\"}"), None);
+
+		// read along with the title, and only from what was added
+		let dir = crate::paths::test_folder("parent");
+		let path = dir.join("transcript.jsonl");
+		let text = format!("{}\n{{\"type\":\"custom-title\",\"customTitle\":\"Child\"}}\n", from(&launch("p", "s")));
+		std::fs::write(&path, &text).unwrap();
+		let end = text.len() as u64;
+		let read = |title: Option<&str>, parent: Option<&str>, whole| ClaudeRead {
+			title: title.map(str::to_owned),
+			parent: parent.map(str::to_owned),
+			read_to: end,
+			whole,
+		};
+		assert_eq!(claude_transcript(&path, "s", 0, false), read(Some("Child"), Some("p"), true));
+		assert_eq!(claude_transcript(&path, "s", end, false), read(None, None, false));
+		// which one is kept, when a later line does not say; it alone does not
+		std::fs::write(&path, format!("{}\n{}\n", from(&launch("p", "s")), from(unknown))).unwrap();
+		assert_eq!(claude_transcript(&path, "s", 0, false).parent.as_deref(), Some("p"));
+		std::fs::write(&path, format!("{}\n", from(unknown))).unwrap();
+		assert_eq!(claude_transcript(&path, "s", 0, false).parent.as_deref(), Some(""));
+		// a shorter file in its place is read from its start
+		std::fs::write(&path, "{}\n").unwrap();
+		assert_eq!(claude_transcript(&path, "s", end, false), ClaudeRead { title: None, parent: None, read_to: 3, whole: true });
+		// not read, or no complete line in it yet: that says nothing
+		std::fs::write(&path, "{\"type\":").unwrap();
+		assert!(!claude_transcript(&path, "s", 0, false).whole);
+		assert!(!claude_transcript(&dir.join("none.jsonl"), "s", 0, false).whole);
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]
@@ -375,6 +484,22 @@ mod tests {
 		assert_eq!(read(&moved, r"2030\a.jsonl"), None);
 		junction(&dir, &outside.join("up"));
 		assert_eq!(read(&outside.join(r"up\sessions"), r"2030\a.jsonl"), None);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn the_transcript_of_an_ended_session_is_not_opened_through_a_link() {
+		let dir = paths::test_folder("ended");
+		let (folder, link) = (dir.join("projects"), dir.join("linked"));
+		std::fs::create_dir_all(&folder).unwrap();
+		std::fs::write(folder.join("s.jsonl"), "{\"type\":\"custom-title\",\"customTitle\":\"Name\"}\n").unwrap();
+		junction(&folder, &link);
+		// moved elsewhere by a link: read while it goes on, as before
+		for (folder, ended, read) in [(&folder, false, true), (&folder, true, true), (&link, false, true), (&link, true, false)] {
+			let found = claude_transcript(&folder.join("s.jsonl"), "s", 0, ended);
+			assert_eq!((found.title.is_some(), found.whole), (read, read), "{folder:?} {ended}");
+		}
+		assert!(!claude_transcript(Path::new(r"\\server\share\s.jsonl"), "s", 0, true).whole);
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 

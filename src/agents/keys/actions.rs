@@ -4,16 +4,16 @@ use std::time::Instant;
 
 use openaction::*;
 
-use super::detail::{DetailKey, detail_key};
 use super::list::KeyUp;
-use super::screen::{LONG_PRESS, Release, Screen};
+use super::screen::{LONG_PRESS, Screen, Showing};
 use super::{
-	AGENT, AGENT_NEXT, AGENT_PREV, AGENT_REFRESH, AGENTS, SWEPT_SHOWN, TOUR_KEEP, Tour, agent_view, devices, jump_to, keys, lane_of,
+	AGENT, AGENT_NEXT, AGENT_PREV, AGENT_REFRESH, AGENTS, Released, SWEPT_SHOWN, TOUR_KEEP, Tour, agent_view, devices, jump_to, keys,
+	lane_of,
 };
-use crate::agents::layout::{option_keys, page_showing, tour_session, tour_step, tour_stops};
-use crate::agents::{Tool, View, prefs};
+use crate::agents::layout::{page_to_show, tour_session, tour_step, tour_stops};
+use crate::agents::prefs;
 use crate::deck::{appeared, describe, forget, key_action, redraw, redraw_all};
-use crate::desktops::{self, Target};
+use crate::desktops;
 
 pub async fn register() {
 	register_action(AgentAction).await;
@@ -23,59 +23,10 @@ pub async fn register() {
 	register_action(RefreshAction).await;
 }
 
-/// Whether the detail screen is open on `instance`'s device.
-fn in_detail_screen(instance: &Instance) -> bool {
-	keys().screen.detail_on(&instance.device_id, Instant::now())
-}
-
-fn settings_open() -> bool {
-	keys().screen.settings_open(Instant::now())
-}
-
-/// The session on `device`'s AI Session key `key`, as an index into
-/// `sessions`.
-async fn picked(sessions: &[(View, usize)], device: &str, key: &str) -> Option<usize> {
-	let devices = devices(sessions).await;
-	let device = devices.get(device)?;
-	device.page.picks.get(device.key_index(key)?).copied().flatten()
-}
-
-/// The tool whose checkbox AI Session key `instance` holds on the settings
-/// screen, if any.
-async fn option_on(instance: &Instance) -> Option<Tool> {
-	let devices = devices(&[]).await;
-	let device = devices.get(&instance.device_id)?;
-	let k = device.key_index(&instance.instance_id)?;
-	option_keys(&device.lanes).into_iter().find(|(_, key)| *key == Some(k)).map(|(tool, _)| tool)
-}
-
-/// A press on the detail screen's key `instance`, about `session`.
-async fn press_detail(instance: &Instance, session: &str) {
-	let snap = desktops::get().snapshot();
-	let sessions = agent_view(&snap);
-	let k = devices(&sessions).await.get(&instance.device_id).and_then(|d| d.key_index(&instance.instance_id));
-	let close = match k.and_then(detail_key) {
-		Some(DetailKey::Jump) => {
-			if let Some((view, desktop)) = sessions.iter().find(|(s, _)| s.id == session) {
-				jump_to(view, *desktop);
-			}
-			true
-		}
-		Some(DetailKey::Hide) => {
-			crate::agents::hide(session);
-			true
-		}
-		_ => false,
-	};
-	{
-		let mut keys = keys();
-		if close {
-			keys.screen = Screen::Keys;
-		} else {
-			keys.screen.touch(Instant::now());
-		}
-	}
-	redraw_all().await;
+/// A page or refresh key went up: the screen it is part of, now as when it
+/// went down (`Keys::release_other`).
+fn release_other(instance: &Instance) -> Option<Showing> {
+	keys().release_other(&instance.device_id, &instance.instance_id, Instant::now())
 }
 
 struct AgentAction;
@@ -101,41 +52,27 @@ impl Action for AgentAction {
 	}
 
 	async fn will_disappear(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		keys().lanes.remove(&instance.instance_id);
+		keys().leave_session(&instance.device_id, &instance.instance_id, Instant::now());
 		forget(instance).await;
 		Ok(())
 	}
 
 	/// Held long enough on a session, the key opens its detail screen
-	/// (without waiting for the release). Not while a screen is open: then
-	/// the keys are that screen's.
+	/// (without waiting for the release); on a screen drawn over the sessions,
+	/// or an empty slot, holding does nothing more. The press, long or short,
+	/// is about what the key shows now: that may change before it is let go.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let press = {
-			let mut keys = keys();
-			let now = Instant::now();
-			if keys.screen.settings_open(now) || keys.screen.detail_on(&instance.device_id, now) {
-				return Ok(());
-			}
-			keys.presses.session_down(&instance.instance_id)
-		};
 		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
+		let Some(press) = keys().press_session(&device, &key, Instant::now()) else { return Ok(()) };
 		tokio::spawn(async move {
 			tokio::time::sleep(LONG_PRESS).await;
-			if !keys().presses.session_held(&key, press) {
-				return;
-			}
 			let sessions = agent_view(&desktops::get().snapshot());
-			let Some(i) = picked(&sessions, &device, &key).await else { return };
-			let (view, _) = &sessions[i];
-			// checked under the same lock it is opened under: the summary key,
-			// held meanwhile, may have opened its settings screen
-			{
-				let mut keys = keys();
-				if !keys.screen.open_detail(&device, &view.id, Instant::now()) {
-					log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
-					return;
-				}
-				keys.lists.close(&device); // one screen at a time on a device
+			let held = keys().hold_session(&device, &key, press, &sessions, Instant::now());
+			let Some((i, opened)) = held else { return };
+			let view = &sessions[i].0;
+			if !opened {
+				log::info!("{:?} {}: key held, but the settings screen is open", view.tool, view.label);
+				return;
 			}
 			log::info!("{:?} {}: key held, detail screen", view.tool, view.label);
 			redraw_all().await;
@@ -143,35 +80,28 @@ impl Action for AgentAction {
 		Ok(())
 	}
 
-	/// A short press: go to the desktop the session is on; an empty slot does
-	/// nothing. In the settings screen, tick or clear the key's checkbox; in
-	/// the detail screen, do what the key there says.
+	/// A short press: go to the desktop the session is on, or if the key said
+	/// that it is not known, open its detail screen, which says which session
+	/// it is; an empty slot does nothing. In the settings screen, tick or clear
+	/// the key's checkbox; in the detail screen, do what the key there says.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let release = keys().presses.session_up(&instance.instance_id);
-		if release == Release::Long {
-			return Ok(());
-		}
-		if settings_open() {
-			if let Some(tool) = option_on(instance).await {
+		let sessions = agent_view(&desktops::get().snapshot());
+		let released = keys().release_session(&instance.device_id, &instance.instance_id, &sessions, Instant::now());
+		match released {
+			Released::Nothing => return Ok(()),
+			Released::Screen => {}
+			Released::Opened(i) => {
+				let view = &sessions[i].0;
+				log::info!("{:?} {}: desktop unknown, detail screen", view.tool, view.label);
+			}
+			Released::Toggle(tool) => {
 				let prefs = prefs::toggle_jump(tool);
 				log::info!("summary key now goes to: Claude {}, Codex {}", prefs.jump_claude, prefs.jump_codex);
-				keys().screen.touch(Instant::now());
-				redraw_all().await;
 			}
-			return Ok(());
+			Released::Jump(i, desktop) => jump_to(&sessions[i].0, desktop),
+			Released::Hide(id) => _ = crate::agents::hide(&id),
 		}
-		let detail = keys().screen.detail(Instant::now()).filter(|(device, _)| *device == instance.device_id);
-		if let Some((_, session)) = detail {
-			press_detail(instance, &session).await;
-			return Ok(());
-		}
-		if release == Release::Stray {
-			return Ok(()); // pressed while a screen was open, released after it closed
-		}
-		let sessions = agent_view(&desktops::get().snapshot());
-		if let Some(i) = picked(&sessions, &instance.device_id, &instance.instance_id).await {
-			jump_to(&sessions[i].0, sessions[i].1);
-		}
+		redraw_all().await;
 		Ok(())
 	}
 }
@@ -182,15 +112,24 @@ key_action!([const NEXT_DIR: bool] PageAction<NEXT_DIR> {
 	const UUID: ActionUuid = if NEXT_DIR { AGENT_NEXT } else { AGENT_PREV };
 	type Settings = serde_json::Value;
 
+	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		keys().press_other(&instance.device_id, &instance.instance_id, Instant::now());
+		Ok(())
+	}
+
 	/// Turn the page; with the detail screen open, the next key closes it and
 	/// the previous key is dark.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if in_detail_screen(instance) {
-			if NEXT_DIR {
-				keys().screen = Screen::Keys;
-				redraw_all().await;
+		match release_other(instance) {
+			None => return Ok(()),
+			Some(Showing::Detail(_)) => {
+				if NEXT_DIR {
+					keys().screen = Screen::Keys;
+					redraw_all().await;
+				}
+				return Ok(());
 			}
-			return Ok(());
+			Some(Showing::Sessions | Showing::Settings) => {}
 		}
 		let sessions = agent_view(&desktops::get().snapshot());
 		let devices = devices(&sessions).await;
@@ -213,10 +152,12 @@ key_action!(RefreshAction {
 	/// On a device showing a held Desktop Agents key's list, it is Close.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
 		crate::deck::list_key_down(&instance.device_id, &instance.instance_id, None);
+		keys().press_other(&instance.device_id, &instance.instance_id, Instant::now());
 		Ok(())
 	}
 
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		let showing = release_other(instance);
 		match super::list_key_up(&instance.device_id, &instance.instance_id) {
 			KeyUp::List(_) => {
 				super::close_list(&instance.device_id);
@@ -226,7 +167,7 @@ key_action!(RefreshAction {
 			KeyUp::Nothing => return Ok(()),
 			KeyUp::Usual => {}
 		}
-		if in_detail_screen(instance) {
+		if !matches!(showing, Some(Showing::Sessions | Showing::Settings)) {
 			return Ok(()); // dark while the detail screen is open
 		}
 		desktops::get().refresh();
@@ -255,27 +196,20 @@ impl Action for AgentsSummaryAction {
 	}
 
 	async fn will_disappear(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
+		keys().leave_summary(&instance.device_id, &instance.instance_id);
 		forget(instance).await;
-		// leaving the profile closes the settings and detail screens
-		keys().screen = Screen::Keys;
 		Ok(())
 	}
 
 	/// Held long enough, the key opens its settings screen (without waiting
 	/// for the release). Not while the detail screen is open: then it is dark.
 	async fn key_down(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		let press = keys().presses.summary_down();
-		if in_detail_screen(instance) {
-			return Ok(());
-		}
+		let (device, key) = (instance.device_id.clone(), instance.instance_id.clone());
+		let Some(press) = keys().press_summary(&device, &key, Instant::now()) else { return Ok(()) };
 		tokio::spawn(async move {
 			tokio::time::sleep(LONG_PRESS).await;
-			{
-				let mut keys = keys();
-				if !keys.presses.summary_held(press) {
-					return;
-				}
-				keys.screen.open_settings(Instant::now());
+			if !keys().hold_summary(&device, &key, press, Instant::now()) {
+				return;
 			}
 			log::info!("summary key held: settings screen");
 			redraw_all().await;
@@ -284,19 +218,21 @@ impl Action for AgentsSummaryAction {
 	}
 
 	/// A short press. Go to the session that most needs the user; pressed
-	/// again soon after, to the next one, and round again after the last.
+	/// again soon after, to the next one, and round again after the last. At
+	/// those whose desktop is not known, only the page of keys turns to them.
 	/// With the settings screen open, close it.
 	async fn key_up(&self, instance: &Instance, _: &Self::Settings) -> OpenActionResult<()> {
-		if keys().presses.summary_up() != Release::Short {
-			return Ok(()); // the end of a long press
-		}
-		if settings_open() {
-			keys().screen = Screen::Keys;
-			redraw_all().await;
-			return Ok(());
-		}
-		if in_detail_screen(instance) {
-			return Ok(()); // dark while the detail screen is open
+		let showing = keys().release_summary(&instance.device_id, &instance.instance_id, Instant::now());
+		match showing {
+			// the end of a long press, or dark: the detail screen is open, or
+			// was when it went down
+			None | Some(Showing::Detail(_)) => return Ok(()),
+			Some(Showing::Settings) => {
+				keys().screen = Screen::Keys;
+				redraw_all().await;
+				return Ok(());
+			}
+			Some(Showing::Sessions) => {}
 		}
 		let sessions = agent_view(&desktops::get().snapshot());
 		let prefs = prefs::get();
@@ -317,17 +253,20 @@ impl Action for AgentsSummaryAction {
 			// nothing is waiting for the user: say so instead of an error mark
 			return instance.show_ok().await;
 		};
-		log::info!("summary key: stop {} of {}, desktop {}", at + 1, stops.len(), desktop + 1);
-		// and to the window of the session that made it a stop
-		match tour_session(&sessions, prefs, desktop) {
-			Some(i) => jump_to(&sessions[i].0, desktop),
-			None => desktops::get().switch(Target::Index(desktop)),
+		// the session that made it a stop: its window, and its key's page
+		let Some(target) = tour_session(&sessions, prefs, desktop) else { return Ok(()) };
+		match desktop {
+			Some(desktop) => {
+				log::info!("summary key: stop {} of {}, desktop {}", at + 1, stops.len(), desktop + 1);
+				jump_to(&sessions[target].0, desktop);
+			}
+			None => log::info!("summary key: stop {} of {}, desktop unknown", at + 1, stops.len()),
 		}
 
-		// Turn the deck to the page that shows that desktop's sessions.
+		// Turn the deck to the page that shows that session, or its desktop.
 		let devices = devices(&sessions).await;
 		if let Some(page) = devices.get(&instance.device_id).map(|d| &d.page)
-			&& let Some(to) = page_showing(desktop, &sessions, &page.page_of)
+			&& let Some(to) = page_to_show(target, &sessions, &page.page_of)
 			&& to != page.page
 		{
 			log::info!("AI page {} / {} (following the summary key)", to + 1, page.pages);

@@ -83,7 +83,7 @@ In OpenDeck, the actions are under the **AgentJ** category:
 
 | Action | What it does |
 |---|---|
-| AI Session | One session per key. Press: go to its desktop and bring its window to the front. Hold: its details (see below). Select the key and choose which tool it is for (Claude Code / Codex) in its settings. |
+| AI Session | One session per key. Press: go to its desktop and bring its window to the front. A "?" in the desktop number means the desktop is a guess or not known (see below). Hold: its details (see below). Select the key and choose which tool it is for (Claude Code / Codex) in its settings. |
 | AI Summary | How many sessions need you / have answered / are working. Press: go to the next session waiting for you, with its window in front. Hold: choose which tools it jumps to. |
 | AI Refresh | Re-read everything now: put each Codex session on the desktop of the ChatGPT window showing it, and clear away sessions that look closed. See the note below. |
 | AI Page Previous / Next | Page through the sessions when there are more than keys. |
@@ -106,6 +106,21 @@ AI profile                                  Desktop profile
 Each column of the AI rows is one virtual desktop: a desktop's Claude Code session sits above its Codex session.
 In the Desktop profile too, each column is one desktop: its key, and its sessions under it. Its ◀ ▶ (pages of
 desktops) are where the AI profile has its ◀ ▶, with AI Refresh between them.
+
+**A "?" in the desktop number.** A Claude Code session that another session started is on no known desktop until the
+Claude desktop app has a window titled with its name. (A prompt sent in a terminal, or in a window titled just "Claude",
+does not tell.) Until then it sits with the session that started it, with a "?" after the number (`3?`), and a press
+goes to that session's window. If that one's desktop is not known either, the one that started that counts, and so on.
+With none of them known, it goes in the last column with just "?";
+there is nowhere to go, so a press opens its details (with Jump dark), and AI Summary turns to the page with its key and
+stays on your desktop. Both count on AI Summary, and both turn into ordinary keys once
+their desktop is known. Other Claude sessions may show "?" too, until you send a prompt from their window: when that
+window is titled just "Claude", or when another session has the same name.
+Window titles cannot tell Claude sessions of the same name apart. So a press may go to the right desktop
+but bring the window of another session of that name to the front. Now and then, one may also get the number of the
+other's desktop. One that you close and open again in another window may keep the number of the desktop it was on: press
+**Hide** on the one of that name you no longer use, then send a prompt in the one you opened. Different names avoid all
+of this.
 
 **Holding a session key** turns the session keys into a screen about that session: its state (and since when), its
 desktop, folder, what placed it on that desktop, what runs in the background, how many approvals wait, and when it last
@@ -133,13 +148,17 @@ waiting for you always stay. A session you run in a terminal (Claude Code or Cod
 while it is open, unless it is working or waiting. It comes back with its next event, but an answer you have not read
 yet is no longer shown until then.
 
+A Claude window titled just "Claude" does not say which session it shows. While one is open, Refresh keeps the Claude
+sessions it may belong to: those with a "?" in the desktop number, those on that window's desktop, and any that AgentJ last saw in it,
+wherever it is now. So one that was closed may stay; hold its key and press **Hide**.
+
 ### 4. Check it works
 
 Send a prompt in Claude Code or Codex. Within a moment its key shows the session's name and **Working**, then
 **Answered** when it is done.
 
-A session shows up once AgentJ knows its virtual desktop. It learns this from the window you send a prompt from, or,
-for the Claude desktop app, from the window titled with the session's name.
+AgentJ learns a session's virtual desktop from the window you send a prompt from, or, for the Claude desktop app, from the
+window titled with the session's name; for a session that another one started, only from the latter. Until it knows, the desktop number has a "?" (see [Place the keys](#3-place-the-keys)).
 
 ## Uninstall
 
@@ -157,7 +176,8 @@ for the Claude desktop app, from the window titled with the session's name.
 | Problem | What to do |
 |---|---|
 | Codex sessions do not change | Approve the hooks: Codex app **Settings > Hooks**, or `/hooks` in the Codex CLI. |
-| A session does not appear, or is on the wrong desktop | Press **AI Refresh**, or send a prompt from that session's window. |
+| A desktop number stays "?" or "3?", or is wrong | Send a prompt from that session's window (one titled with the session's name is often enough just open, and is the only one that tells for a session that another one started). For Codex, press **AI Refresh**. |
+| A session does not appear | Send a prompt in it. |
 | A session that was closed stays on a key | Press **AI Refresh**, or hold its key and press **Hide**. |
 | A terminal session disappeared after AI Refresh | Expected: see [the note on AI Refresh](#3-place-the-keys). It comes back with its next event. |
 | The keys work but show nothing | Restart OpenDeck. |

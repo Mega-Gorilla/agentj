@@ -4,6 +4,8 @@
 use agentj::protocol;
 use serde::{Deserialize, Serialize};
 
+use super::session::Evidence;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Tool {
 	Claude,
@@ -84,10 +86,23 @@ pub struct View {
 	pub since: u64,
 	/// Virtual desktop GUID, if known.
 	pub desktop: Option<String>,
+	/// `desktop` and `window` are a guess: those of the session that started
+	/// this one, of this name (`Tracker::placed_ancestor`).
+	pub by_parent: Option<String>,
+	/// What the window to bring to the front on a jump is titled, if that is
+	/// known: the session's name, or for a guess (`by_parent`), that of the
+	/// one whose window it is.
+	pub title: Option<String>,
 	/// The window that put it on its desktop, to bring to the front on a jump.
 	pub window: Option<isize>,
+	/// What kind of window that was (`windows::is_still`).
+	pub window_from: Evidence,
 	pub detail: Detail,
 }
+
+/// A session as shown, with the index of its desktop: `None` when that is not
+/// known, or there is no such desktop any more.
+pub type Placed = (View, Option<usize>);
 
 /// More about a session, for the detail screen of its key.
 #[derive(Clone, Debug, Default)]

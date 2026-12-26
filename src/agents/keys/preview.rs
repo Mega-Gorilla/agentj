@@ -5,11 +5,12 @@ use super::demo;
 use super::face::{self, Overlay, Scene};
 use crate::agents::layout::DevicePage;
 use crate::agents::prefs::Prefs;
-use crate::agents::{State, Tool, View};
+use crate::agents::{Placed, State, Tool, View};
 use crate::desktops::{Occupants, Snapshot};
 
 /// The suggested 3x5 layout (`layout/AI.json`) with the made-up sessions,
-/// and a stalled one on a sixth desktop to fill a second page; then the
+/// and on a second page a stalled one on a sixth desktop, one it started
+/// whose desktop is a guess, and one whose desktop is not known; then the
 /// summary key's settings screen and a session's detail screen. Each is a
 /// title and 15 key images.
 pub fn preview() -> Vec<(String, Vec<String>)> {
@@ -20,13 +21,19 @@ pub fn preview() -> Vec<(String, Vec<String>)> {
 		current: 2,
 	};
 	let now = crate::clock::now_ms();
-	let sessions: Vec<_> = demo::preview_sessions(&snap, now)
-		.into_iter()
-		.filter_map(|s| {
-			let desktop = snap.ids.iter().position(|d| Some(d) == s.desktop.as_ref())?;
-			Some((s, desktop))
-		})
-		.collect();
+	let mut views = demo::preview_sessions(&snap, now);
+	let stalled = views.last().expect("the stalled sample").clone();
+	let more = |id: &str, label: &str, state| View {
+		id: id.to_owned(),
+		label: label.to_owned(),
+		state,
+		stale: false,
+		since: now,
+		..stalled.clone()
+	};
+	views.push(View { by_parent: Some(stalled.label.clone()), ..more("child", "infra-logs", State::Working) });
+	views.push(View { desktop: None, ..more("lost", "scratch", State::Done) });
+	let sessions = super::in_order(views, &snap);
 	// A Claude row and a Codex row, then [→Default][refresh][◀][summary][▶].
 	let lanes: Vec<Option<Tool>> = [Some(Tool::Claude); 5].into_iter().chain([Some(Tool::Codex); 5]).collect();
 	let placed: Vec<_> = sessions.iter().map(|(s, desktop)| (s.tool, *desktop)).collect();
@@ -76,17 +83,11 @@ pub fn desktops_sample() -> (Snapshot, Vec<Option<Occupants>>) {
 }
 
 /// The desktops and sessions of `desktops_sample`.
-fn sample_sessions() -> (Snapshot, Vec<(View, usize)>) {
+fn sample_sessions() -> (Snapshot, Vec<Placed>) {
 	let names: Vec<String> = crate::demo::DESKTOP_NAMES.iter().chain(&MORE_DESKTOPS).map(|n| (*n).to_owned()).collect();
 	let snap = Snapshot { ids: (0..names.len()).map(|i| format!("D{i}")).collect(), names, current: 2 };
-	let mut sessions: Vec<_> = demo::preview_sessions(&snap, 0)
-		.into_iter()
-		.filter_map(|s| {
-			let desktop = snap.ids.iter().position(|d| Some(d) == s.desktop.as_ref())?;
-			Some((s, desktop))
-		})
-		.collect();
-	let more = |tool, state, label: &str, desktop| (View { tool, state, label: label.to_owned(), ..sessions[0].0.clone() }, desktop);
+	let mut sessions = super::in_order(demo::preview_sessions(&snap, 0), &snap);
+	let more = |tool, state, label: &str, desktop| (View { tool, state, label: label.to_owned(), ..sessions[0].0.clone() }, Some(desktop));
 	let first = crate::demo::DESKTOP_NAMES.len();
 	let mut extra = vec![
 		more(Tool::Codex, State::Idle, "とても長い日本語のセッションの名前", first),
@@ -203,15 +204,18 @@ mod tests {
 		let screens = super::preview();
 		assert_eq!(screens.len(), 4); // two pages, settings, detail
 		assert!(screens.iter().all(|(_, keys)| keys.len() == 15));
+		// page 2: stalled, a guess and one with no desktop known, a column each
+		let has = |key: usize, text: &str| screens[1].1[key].contains(text);
+		assert!(has(0, ">6<") && has(1, ">6?<") && has(2, ">?<") && has(3, "<svg") && screens[1].1[3] == crate::render::empty());
 	}
 
 	#[test]
 	fn the_keys_the_old_preview_drew_by_hand_are_drawn_as_on_the_deck() {
 		use crate::agents::render;
 		let screens = super::preview();
-		// the summary key counts the samples: 2 waiting, 2 done, 4 at work
+		// the summary key counts the samples: 2 waiting, 3 done, 5 at work
 		for (title, keys) in &screens[..2] {
-			assert_eq!(keys[13], render::summary(2, 2, 4), "{title}");
+			assert_eq!(keys[13], render::summary(2, 3, 5), "{title}");
 		}
 		// on the settings screen, ▶ still goes to page 2 of 2, as on the deck;
 		// nothing there needs the user, so it is not lit

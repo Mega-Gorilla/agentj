@@ -5,13 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use super::event::{Event, Hook};
 use super::model::{State, Tool};
+use super::windows::{is_still, is_titled, is_untitled, typed_from};
 use crate::win::window::WindowInfo;
 
 /// A session still "working" with no event for this long is shown as unknown
 /// (Claude Code has no hook for Esc / interrupt).
 pub(super) const STALE_MS: u64 = 15 * 60 * 1000;
 /// Sessions with no event for this long are dropped.
-const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
+pub(super) const FORGET_MS: u64 = 12 * 60 * 60 * 1000;
 /// An automatic review takes seconds. A request open for longer than this has
 /// been reviewed, if it is known to go to the automatic reviewer: no event says
 /// so, but its call is running. If only the config file says so, it is shown as
@@ -111,6 +112,10 @@ pub struct Session {
 	pub name: Option<String>,
 	pub cwd: Option<String>,
 	pub transcript: Option<String>,
+	/// Claude: the id of the session that started this one, as its transcript
+	/// says, if one did. Empty: one did, but which cannot be told (any more).
+	#[serde(default)]
+	pub parent: Option<String>,
 	/// What the events say apart from approvals (never Permission / Reviewing;
 	/// those come from `asks`, see `shown`).
 	pub state: State,
@@ -120,14 +125,35 @@ pub struct Session {
 	pub last: u64,
 	/// Virtual desktop GUID.
 	pub desktop: Option<String>,
-	/// What `desktop` rests on.
+	/// What `desktop` rests on, and so of what kind `window` was. Kept with
+	/// `window` when the desktop is given up (`give_up_unbacked_place`).
 	#[serde(default)]
 	pub desktop_from: Evidence,
 	/// Handle of the window that placed it: the one its last prompt was typed
 	/// into, or its app window. Brought to the front when its key is pressed.
 	#[serde(default)]
 	pub window: Option<isize>,
-	/// The user has typed into this session since we started tracking it.
+	/// A prompt of this session was typed into `window`, as far as known since
+	/// we started: that it only has its name says less (`place_by_prompt`).
+	#[serde(skip)]
+	pub typed_in: bool,
+	/// `window` was not open any more when last looked, or had the title of
+	/// something else (`Tracker::place_by_names`). Not so until looked.
+	#[serde(skip)]
+	pub window_gone: bool,
+	/// Whether `window` had its name, when it placed it or since
+	/// (`Tracker::place_by_names`). None when that is not known, as for one
+	/// recorded before we started: this is not saved.
+	#[serde(skip)]
+	pub backed: Option<bool>,
+	/// `window` had the title of something else when last looked: that title,
+	/// and whether the name was read from disk after it was first seen there,
+	/// if it can be. Until then it may be the new name of this very session
+	/// (`Tracker::renames_to_read`).
+	#[serde(skip)]
+	pub retitled: Option<(String, bool)>,
+	/// A prompt has been typed into this session since we started tracking
+	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
 	pub prompted: bool,
 	/// Not a session to show (Codex reviewer threads and other subagents).
@@ -157,7 +183,8 @@ pub struct Session {
 	/// When its name was last read from disk (see `names`).
 	#[serde(skip)]
 	pub name_checked: u64,
-	/// How far the transcript has been searched for a title.
+	/// How far the transcript has been searched for a title, and for the
+	/// session that started this one.
 	#[serde(skip)]
 	pub title_offset: u64,
 }
@@ -170,12 +197,17 @@ impl Session {
 			name: None,
 			cwd: None,
 			transcript: None,
+			parent: None,
 			state: State::Idle,
 			since: ts,
 			last: 0,
 			desktop: None,
 			desktop_from: Evidence::Unknown,
 			window: None,
+			typed_in: false,
+			window_gone: false,
+			backed: None,
+			retitled: None,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -187,6 +219,26 @@ impl Session {
 			ended: None,
 			name_checked: 0,
 			title_offset: 0,
+		}
+	}
+
+	/// What an event says of the session itself: its folder, transcript and
+	/// name.
+	pub fn take_in(&mut self, event: &mut Event) {
+		if let Some(cwd) = event.cwd.take() {
+			self.cwd = Some(cwd);
+		}
+		if let Some(path) = event.transcript_path.take() {
+			if self.transcript.as_ref() != Some(&path) {
+				// another file: how far the old one was read, and what was
+				// not found there, says nothing
+				self.title_offset = 0;
+				self.asks.iter_mut().for_each(|a| a.next_read = 0);
+			}
+			self.transcript = Some(path);
+		}
+		if let Some(title) = event.session_title.take().filter(|t| !t.trim().is_empty()) {
+			self.name = Some(title);
 		}
 	}
 
@@ -205,13 +257,15 @@ impl Session {
 	/// was stronger evidence. Returns whether it moved.
 	pub fn place(&mut self, window: &WindowInfo, evidence: Evidence) -> bool {
 		let Some(desktop) = window.desktop.as_deref() else { return false };
-		if evidence < self.desktop_from {
+		if self.desktop.is_some() && evidence < self.desktop_from {
 			return false;
 		}
-		self.desktop_from = evidence;
-		if window.hwnd != 0 {
+		if window.hwnd != 0 && !self.is_recorded(window) {
 			self.window = Some(window.hwnd);
+			self.typed_in = false;
+			self.window_gone = false;
 		}
+		self.desktop_from = evidence;
 		if self.desktop.as_deref() == Some(desktop) {
 			return false;
 		}
@@ -219,12 +273,89 @@ impl Session {
 		true
 	}
 
+	/// What is saved of where it is.
+	pub fn placement(&self) -> (Option<String>, Evidence, Option<isize>) {
+		(self.desktop.clone(), self.desktop_from, self.window)
+	}
+
+	/// What `desktop` rests on, as shown.
+	pub fn placed_by(&self) -> &'static str {
+		if self.desktop.is_some() { self.desktop_from } else { Evidence::Unknown }.label()
+	}
+
+	/// Whether `w` is a window of its app titled with its name.
+	pub fn is_app_titled(&self, w: &WindowInfo) -> bool {
+		typed_from(self.tool, &w.process) == Some(Evidence::App) && self.name.as_deref().is_some_and(|name| is_titled(w, name))
+	}
+
+	/// Whether `w`, a window there is now, is the one recorded for it, as far as
+	/// its handle and its kind tell (`is_still`). The handle alone says nothing:
+	/// that of a closed window is used again.
+	pub fn is_recorded(&self, w: &WindowInfo) -> bool {
+		self.window == Some(w.hwnd) && is_still(self.tool, self.desktop_from, w)
+	}
+
+	/// Whether `w` is the window recorded for it, and still its own as far as
+	/// can be told: one of its app has its name, or for a while just the app's;
+	/// what a terminal is titled says nothing.
+	pub fn is_own(&self, w: &WindowInfo) -> bool {
+		self.is_recorded(w) && (self.desktop_from == Evidence::Terminal || self.is_app_titled(w) || is_untitled(self.tool, w))
+	}
+
+	/// Whether `w` may tell where this is. For a session that another one
+	/// started, only a window of its app with its name does, and that one still
+	/// when it shows just the app's name for a while.
+	pub fn may_be_in(&self, w: &WindowInfo) -> bool {
+		let named = self.is_app_titled(w) && !is_untitled(self.tool, w);
+		self.parent.is_none() || named || (self.backed == Some(true) && self.is_own(w))
+	}
+
+	/// Forget where a session that another one started is, unless it was seen
+	/// in a window with its name, by the `windows` there are now if not before.
+	/// One recorded before we started that shows no name for a while may be its
+	/// own: that window is kept, to be known by its name later.
+	pub fn give_up_unbacked_place(&mut self, windows: &[WindowInfo]) {
+		let own = windows.iter().find(|w| self.is_own(w));
+		if own.is_some_and(|w| self.may_be_in(w)) {
+			self.backed = Some(true);
+		}
+		if self.backed == Some(true) {
+			return;
+		}
+		if own.is_some_and(|w| is_untitled(self.tool, w)) && self.backed.is_none() {
+			self.desktop_from = Evidence::App;
+		} else {
+			(self.window, self.typed_in, self.window_gone, self.backed) = (None, false, false, None);
+			self.desktop_from = Evidence::Unknown;
+		}
+		if self.desktop.take().is_some() {
+			log::info!("{:?} {}: started by another session, and no window has its name: place given up", self.tool, self.label());
+		}
+	}
+
+	/// Whether its window has a title that may be its new name (`retitled`).
+	pub fn name_to_read(&self) -> bool {
+		matches!(self.retitled, Some((_, false)))
+	}
+
+	/// The id of the session that started this one, if that can be told.
+	pub fn started_by(&self) -> Option<&str> {
+		self.parent.as_deref().filter(|id| !id.is_empty())
+	}
+
 	/// Its name, or failing that its folder.
 	pub fn label(&self) -> String {
-		if let Some(name) = self.name.as_deref().filter(|n| !n.trim().is_empty()) {
-			return name.trim().to_owned();
-		}
-		self.folder().unwrap_or_else(|| "(no name)".to_owned())
+		self.title().or_else(|| self.folder()).unwrap_or_else(|| "(no name)".to_owned())
+	}
+
+	/// Its name, as its window is titled; not a stand-in for one.
+	pub fn title(&self) -> Option<String> {
+		self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)
+	}
+
+	/// Whether its recorded desktop is one of `desktops` (GUIDs).
+	pub fn on_one_of(&self, desktops: &[String]) -> bool {
+		self.desktop.as_ref().is_some_and(|d| desktops.contains(d))
 	}
 
 	/// The last part of its working folder.

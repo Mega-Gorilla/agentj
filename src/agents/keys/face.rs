@@ -5,13 +5,13 @@ use super::{detail, list};
 use crate::agents::layout::{DevicePage, option_keys};
 use crate::agents::prefs::Prefs;
 use crate::agents::render::{self, AgentCard};
-use crate::agents::{State, Tool, View};
+use crate::agents::{Placed, State, Tool, View};
 use crate::desktops::{ListFaces, Snapshot};
 
 /// What is going on, the same for every device.
 pub struct Scene<'a> {
-	/// The sessions shown, each with its desktop index, in display order.
-	pub sessions: &'a [(View, usize)],
+	/// The sessions shown, in display order.
+	pub sessions: &'a [Placed],
 	pub snap: &'a Snapshot,
 	pub now: u64,
 	pub prefs: Prefs,
@@ -39,20 +39,21 @@ pub struct Faces {
 }
 
 /// A session's key. Sessions on the desktop showing get a frame.
-fn card<'a>(s: &'a View, desktop: usize, scene: &Scene) -> AgentCard<'a> {
+fn card<'a>(s: &'a View, desktop: Option<usize>, scene: &Scene) -> AgentCard<'a> {
 	AgentCard {
 		tool: s.tool,
 		name: &s.label,
 		state: s.state,
 		stale: s.stale,
 		desktop,
+		guess: s.by_parent.is_some(),
 		elapsed_ms: scene.now.saturating_sub(s.since),
-		here: desktop == scene.snap.current,
+		here: desktop == Some(scene.snap.current),
 	}
 }
 
 /// How many sessions need the user, have answered, and are at work.
-fn tally(sessions: &[(View, usize)]) -> (usize, usize, usize) {
+fn tally(sessions: &[Placed]) -> (usize, usize, usize) {
 	let count = |f: &dyn Fn(&View) -> bool| sessions.iter().filter(|(s, _)| f(s)).count();
 	(count(&|s| s.state.needs_user()), count(&|s| s.state == State::Done), count(&|s| s.state.at_work() && !s.stale))
 }
@@ -149,7 +150,10 @@ mod tests {
 			stale,
 			since: 0,
 			desktop: None,
+			by_parent: None,
+			title: None,
 			window: None,
+			window_from: Default::default(),
 			detail: Detail::default(),
 		}
 	}
@@ -172,14 +176,30 @@ mod tests {
 			(Idle, false),
 		]
 		.into_iter()
-		.map(|(state, stale)| (view(Tool::Claude, state, stale), 0))
+		.map(|(state, stale)| (view(Tool::Claude, state, stale), Some(0)))
 		.collect();
 		assert_eq!(tally(&sessions), (2, 1, 3));
 	}
 
 	#[test]
+	fn a_desktop_that_is_guessed_or_not_known_says_so() {
+		let guess = View { by_parent: Some("parent".to_owned()), ..view(Tool::Claude, State::Working, false) };
+		let sessions =
+			[(view(Tool::Claude, State::Working, false), Some(0)), (guess, Some(0)), (view(Tool::Codex, State::Permission, false), None)];
+		let snap = snap();
+		let scene = Scene { sessions: &sessions, snap: &snap, now: 0, prefs: Prefs::default(), swept: None };
+		let framed = |face: &str| face.contains(crate::render::HERE);
+		let [known, guess, lost] = [0, 1, 2].map(|i| session_face(&scene, i));
+		assert!(known.contains(">1<") && framed(&known));
+		assert!(guess.contains(">1?<") && framed(&guess));
+		assert!(lost.contains(">?<") && !framed(&lost));
+		// one with no desktop counts like the others
+		assert_eq!(tally(&sessions), (1, 0, 2));
+	}
+
+	#[test]
 	fn each_screen_puts_its_own_faces_on_the_keys() {
-		let sessions = vec![(view(Tool::Claude, State::Done, false), 0), (view(Tool::Codex, State::Permission, false), 1)];
+		let sessions = vec![(view(Tool::Claude, State::Done, false), Some(0)), (view(Tool::Codex, State::Permission, false), Some(1))];
 		let snap = snap();
 		let scene = Scene { sessions: &sessions, snap: &snap, now: 0, prefs: Prefs::default(), swept: Some(1) };
 		let lanes = [Some(Tool::Claude), Some(Tool::Claude), Some(Tool::Codex), Some(Tool::Codex)];

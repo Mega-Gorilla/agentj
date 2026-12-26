@@ -19,8 +19,9 @@
 //! from either the Claude window whose title is the session name, or the
 //! window that was in front when the user sent a prompt (`front`). A Codex
 //! thread with neither borrows the desktop of the Claude session with the
-//! same name. An ended session is kept for a while, unseen, so that a resumed
-//! one still has its name and desktop.
+//! same name, and a Claude session that another one started, that of the one
+//! that did, shown as a guess. An ended session is kept for a while, unseen,
+//! so that a resumed one still has its name and desktop.
 //!
 //! This file holds the shared state and what the rest of the plugin calls.
 
@@ -47,7 +48,7 @@ pub mod windows;
 
 use self::event::{Event, Hook};
 pub use self::listener::serve;
-pub use self::model::{Detail, State, Tool, View};
+pub use self::model::{Detail, Placed, State, Tool, View};
 use self::session::Session;
 use self::tracker::{Tracker, TurnDue};
 use crate::clock::now_ms;
@@ -124,9 +125,10 @@ fn changed() {
 	CHANGED.send_modify(|v| *v = v.wrapping_add(1));
 }
 
-/// Sessions to show on the deck.
-pub fn visible() -> Vec<View> {
-	tracker().views(now_ms(), auto_review())
+/// Sessions to show on the deck. `desktops` are the GUIDs of the desktops
+/// there are now.
+pub fn visible(desktops: &[String]) -> Vec<View> {
+	tracker().views(now_ms(), auto_review(), desktops)
 }
 
 /// Take the session `id` (`View::id`) off the deck until its next event.
@@ -149,20 +151,23 @@ fn on_event(tool: Tool, mut event: Event) {
 		event.ts = now_ms();
 	}
 	// For a prompt: the windows it may have been typed into, likeliest first.
-	let recent = if event.hook == Hook::UserPromptSubmit {
+	let (recent, now) = if event.hook == Hook::UserPromptSubmit {
 		let (delay, within) = prompt_timing_ms(tool);
 		let recent = front::around(event.ts.saturating_sub(delay), event.ts.saturating_sub(within));
 		let seen: Vec<_> = recent.iter().map(|w| (w.process.as_str(), w.title.as_str())).collect();
 		log::info!("{tool:?} prompt, in front around then (likeliest first): {seen:?}");
-		recent
+		let now = front::desktops_now(&recent, crate::win::window::at);
+		(recent, now)
 	} else {
-		Vec::new()
+		Default::default()
 	};
 	let asks = tool == Tool::Codex && event.hook == Hook::PermissionRequest;
+	let desktops = crate::desktops::get().snapshot().ids;
 	let any = {
 		let mut tracker = tracker();
 		let read = read_late(&mut tracker);
-		tracker.apply(tool, event, &recent, auto_review()) || read
+		let recent = tracker.where_now(tool, &event.session_id, recent, now, &desktops);
+		tracker.apply(tool, event, &recent, &desktops, auto_review()) || read
 	};
 	if any {
 		changed();
@@ -221,10 +226,11 @@ pub async fn sweep() -> usize {
 	// No thread read from windows that are there: reading failed, so what
 	// the windows show is not known.
 	let threads_known = codex.is_empty() || !threads.is_empty();
+	let desktops = crate::desktops::get().snapshot().ids;
 	let (placed, gone) = {
 		let mut tracker = tracker();
-		let placed = tracker.place_by_names(Tool::Codex, &threads);
-		(placed, tracker.sweep(now_ms(), auto_review(), &claude, &codex, threads_known.then_some(threads.as_slice())))
+		let placed = tracker.place_by_names(Tool::Codex, &threads, &desktops);
+		(placed, tracker.sweep(now_ms(), auto_review(), &desktops, &claude, &codex, threads_known.then_some(threads.as_slice())))
 	};
 	for label in &gone {
 		log::info!("{label}: looks closed, removed");
@@ -250,25 +256,26 @@ pub async fn maintain() {
 	read_reviewers().await;
 
 	let found = tokio::task::spawn_blocking(move || {
-		let titles: Vec<_> = due
+		let transcripts: Vec<_> = due
 			.claude
 			.into_iter()
-			.map(|(key, path, offset)| {
-				let read = names::claude_title(std::path::Path::new(&path), offset);
-				(key, path, read)
+			.map(|d| {
+				let read = names::claude_transcript(std::path::Path::new(&d.path), &d.id, d.offset, d.ended);
+				(d.key, d.path, read)
 			})
 			.collect();
 		let codex = due.codex.then(|| (names::codex_names(), names::codex_auto_review()));
-		(titles, codex, windows::app_windows(Tool::Claude))
+		(transcripts, codex, windows::claude_and_terminals())
 	})
 	.await;
-	let Ok((titles, codex, windows)) = found else { return };
+	let Ok((transcripts, codex, windows)) = found else { return };
 
+	let desktops = crate::desktops::get().snapshot().ids;
 	let mut any = read || removed;
 	{
 		let mut tracker = tracker();
-		for (key, path, (title, offset)) in titles {
-			any |= tracker.claude_title_read(&key, &path, title, offset, now);
+		for (key, path, read) in transcripts {
+			any |= tracker.claude_read(&key, &path, read, now);
 		}
 		if let Some((names, auto_review)) = codex {
 			if CODEX_AUTO_REVIEW.swap(auto_review, Ordering::Relaxed) != auto_review {
@@ -277,7 +284,7 @@ pub async fn maintain() {
 			}
 			any |= tracker.codex_names_read(&names, now);
 		}
-		any |= tracker.place_by_windows(&windows);
+		any |= tracker.place_by_names(Tool::Claude, &windows, &desktops);
 	}
 	if any {
 		changed();

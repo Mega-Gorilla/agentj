@@ -2,7 +2,7 @@
 //! Rules only, no keys or I/O, so they are unit tested.
 
 use super::prefs::Prefs;
-use super::{State, Tool, View};
+use super::{Placed, State, Tool};
 
 /// Where every session goes on one device, page by page.
 #[derive(Debug, PartialEq)]
@@ -16,7 +16,8 @@ pub struct Pages {
 /// Lay the sessions out on one device's AI Session keys.
 ///
 /// `lanes` is the tool of each key, in reading order; `sessions` is (tool,
-/// desktop index) of each session, in display order (by desktop). The k-th
+/// desktop) of each session, in display order (by desktop, those with none
+/// known last, which are laid out like one more desktop). The k-th
 /// key of every tool's row makes column k, the Claude row above the Codex
 /// row. Each desktop with sessions takes the next column(s): its Claude
 /// sessions in the Claude row and its Codex sessions in the Codex row, so one
@@ -24,7 +25,7 @@ pub struct Pages {
 /// pages, without splitting a desktop across two pages when it fits on one.
 /// Keys set to no tool list, in order, the sessions of tools that have no row
 /// (all of them when no key is set to a tool).
-pub fn paginate(lanes: &[Option<Tool>], sessions: &[(Tool, usize)]) -> Pages {
+pub fn paginate<D: PartialEq>(lanes: &[Option<Tool>], sessions: &[(Tool, D)]) -> Pages {
 	const TOOLS: [Tool; 2] = Tool::ALL;
 	let rows: Vec<Vec<usize>> = TOOLS.iter().map(|t| (0..lanes.len()).filter(|&k| lanes[k] == Some(*t)).collect()).collect();
 	let spare: Vec<usize> = (0..lanes.len()).filter(|&k| lanes[k].is_none()).collect();
@@ -37,8 +38,8 @@ pub fn paginate(lanes: &[Option<Tool>], sessions: &[(Tool, usize)]) -> Pages {
 	let mut start = 0;
 	while start < sessions.len() {
 		// One desktop's sessions.
-		let desktop = sessions[start].1;
-		let end = (start..sessions.len()).find(|&j| sessions[j].1 != desktop).unwrap_or(sessions.len());
+		let desktop = &sessions[start].1;
+		let end = (start..sessions.len()).find(|&j| sessions[j].1 != *desktop).unwrap_or(sessions.len());
 		let need = (0..TOOLS.len()).map(|r| (start..end).filter(|&j| row_of(j) == Some(r)).count()).max().unwrap_or(0);
 		if need > 0 && need <= width && column % width + need > width {
 			column += width - column % width; // start this desktop on the next page
@@ -87,10 +88,10 @@ pub struct DevicePage {
 }
 
 impl DevicePage {
-	/// Lay `sessions` (tool, desktop index) out on keys for `lanes` (see
+	/// Lay `sessions` (tool, desktop) out on keys for `lanes` (see
 	/// `paginate`) and show page `wanted`, or the last page if there are no
 	/// longer that many.
-	pub fn new(lanes: &[Option<Tool>], sessions: &[(Tool, usize)], wanted: usize) -> Self {
+	pub fn new<D: PartialEq>(lanes: &[Option<Tool>], sessions: &[(Tool, D)], wanted: usize) -> Self {
 		let Pages { mut keys, page_of } = paginate(lanes, sessions);
 		let pages = keys.len();
 		let page = wanted.min(pages - 1);
@@ -104,7 +105,7 @@ impl DevicePage {
 	}
 
 	/// Whether a session on a page that way needs the user.
-	pub fn attention_toward(&self, next: bool, sessions: &[(View, usize)]) -> bool {
+	pub fn attention_toward(&self, next: bool, sessions: &[Placed]) -> bool {
 		sessions
 			.iter()
 			.zip(&self.page_of)
@@ -123,9 +124,10 @@ pub fn option_keys(lanes: &[Option<Tool>]) -> [(Tool, Option<usize>); 2] {
 
 /// The desktops with a session waiting for the user, in the order the summary
 /// key visits them: approval first, then input, error, answered; within one
-/// kind, the longest wait first. Each desktop once. Only sessions of the tools
-/// ticked in the key's settings count.
-pub fn tour_stops(sessions: &[(View, usize)], prefs: Prefs) -> Vec<usize> {
+/// kind, the longest wait first. Each desktop once; `None` stands for the
+/// sessions whose desktop is not known. Only sessions of the tools ticked in
+/// the key's settings count.
+pub fn tour_stops(sessions: &[Placed], prefs: Prefs) -> Vec<Option<usize>> {
 	let mut stops = Vec::new();
 	for i in waiting(sessions, prefs) {
 		if !stops.contains(&sessions[i].1) {
@@ -137,13 +139,13 @@ pub fn tour_stops(sessions: &[(View, usize)], prefs: Prefs) -> Vec<usize> {
 
 /// The session the summary key goes to at the stop `desktop`: the one there
 /// that put the desktop on the tour (see `tour_stops`). An index into `sessions`.
-pub fn tour_session(sessions: &[(View, usize)], prefs: Prefs, desktop: usize) -> Option<usize> {
+pub fn tour_session(sessions: &[Placed], prefs: Prefs, desktop: Option<usize>) -> Option<usize> {
 	waiting(sessions, prefs).into_iter().find(|&i| sessions[i].1 == desktop)
 }
 
 /// The sessions waiting for the user, as indexes into `sessions`, in the
 /// order of `tour_stops`.
-fn waiting(sessions: &[(View, usize)], prefs: Prefs) -> Vec<usize> {
+fn waiting(sessions: &[Placed], prefs: Prefs) -> Vec<usize> {
 	let mut waiting: Vec<(u8, u64, usize)> = sessions
 		.iter()
 		.enumerate()
@@ -157,22 +159,25 @@ fn waiting(sessions: &[(View, usize)], prefs: Prefs) -> Vec<usize> {
 /// Which of `stops` (not empty) to go to. `last` is the stops and position of
 /// a recent press: with the same stops, go on to the next and wrap round;
 /// otherwise start from the first.
-pub fn tour_step(last: Option<(&[usize], usize)>, stops: &[usize]) -> usize {
+pub fn tour_step<S: PartialEq>(last: Option<(&[S], usize)>, stops: &[S]) -> usize {
 	match last {
 		Some((before, at)) if before == stops => (at + 1) % stops.len(),
 		_ => 0,
 	}
 }
 
-/// The page of AI Session keys that shows the sessions on `desktop`.
-/// `page_of` is the page of each of `sessions` (see `Pages`).
-pub fn page_showing(desktop: usize, sessions: &[(View, usize)], page_of: &[Option<usize>]) -> Option<usize> {
-	sessions.iter().zip(page_of).find_map(|((_, on), page)| if *on == desktop { *page } else { None })
+/// The page of AI Session keys to turn to for session `target`, an index into
+/// `sessions`: its own, or when no key can show it (none is for its tool), that
+/// of another session on its desktop. `page_of` is the page of each (see `Pages`).
+pub fn page_to_show(target: usize, sessions: &[Placed], page_of: &[Option<usize>]) -> Option<usize> {
+	let same_desktop = || sessions.iter().zip(page_of).find_map(|((_, on), page)| if *on == sessions[target].1 { *page } else { None });
+	page_of[target].or_else(same_desktop)
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::agents::View;
 	use Tool::{Claude, Codex};
 
 	/// 3 columns: a Claude row over a Codex row.
@@ -221,6 +226,13 @@ mod tests {
 		assert_eq!(keys(&LANES3, &[]), vec![vec![None; 6]]);
 	}
 
+	#[test]
+	fn sessions_with_no_desktop_take_the_last_columns() {
+		// desktop 0, then two of Claude and one of Codex nowhere known
+		let sessions = [(Claude, Some(0)), (Claude, None), (Claude, None), (Codex, None)];
+		assert_eq!(paginate(&LANES3, &sessions).keys, vec![vec![Some(0), Some(1), Some(2), None, Some(3), None]]);
+	}
+
 	fn view(state: State, since: u64) -> View {
 		View {
 			id: String::new(),
@@ -230,7 +242,10 @@ mod tests {
 			stale: false,
 			since,
 			desktop: None,
+			by_parent: None,
+			title: None,
 			window: None,
+			window_from: Default::default(),
 			detail: Default::default(),
 		}
 	}
@@ -239,42 +254,87 @@ mod tests {
 	fn summary_key_visits_the_most_urgent_first_and_each_desktop_once() {
 		use State::*;
 		let sessions = [
-			(view(Done, 10), 4),
-			(view(Working, 1), 0), // needs nobody
-			(view(Permission, 50), 2),
-			(view(Permission, 40), 5), // waiting longer than the one on 2
-			(view(Done, 20), 2),       // desktop 2 is already a stop
-			(view(Error, 30), 1),
-			(view(Idle, 1), 3),
+			(view(Done, 10), Some(4)),
+			(view(Working, 1), Some(0)), // needs nobody
+			(view(Permission, 50), Some(2)),
+			(view(Permission, 40), Some(5)), // waiting longer than the one on 2
+			(view(Done, 20), Some(2)),       // desktop 2 is already a stop
+			(view(Error, 30), Some(1)),
+			(view(Idle, 1), Some(3)),
 		];
-		assert_eq!(tour_stops(&sessions, Prefs::default()), vec![5, 2, 1, 4]);
+		assert_eq!(tour_stops(&sessions, Prefs::default()), vec![Some(5), Some(2), Some(1), Some(4)]);
 		// at a stop, its window is that of the session that made it one
-		assert_eq!(tour_session(&sessions, Prefs::default(), 2), Some(2));
-		assert_eq!(tour_session(&sessions, Prefs::default(), 3), None);
+		assert_eq!(tour_session(&sessions, Prefs::default(), Some(2)), Some(2));
+		assert_eq!(tour_session(&sessions, Prefs::default(), Some(3)), None);
 	}
 
 	#[test]
-	fn summary_key_turns_the_deck_to_the_page_of_the_desktop_it_goes_to() {
+	fn summary_key_turns_the_deck_to_the_page_of_the_session_it_goes_to() {
 		use State::*;
 		// 3 columns a page: desktops 0, 1, 2 on page 1, desktop 5 on page 2
-		let sessions = [(view(Done, 1), 0), (view(Done, 1), 1), (view(Done, 1), 2), (view(Permission, 1), 5)];
+		let sessions = [(view(Done, 1), Some(0)), (view(Done, 1), Some(1)), (view(Done, 1), Some(2)), (view(Permission, 1), Some(5))];
 		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
 		let pages = paginate(&LANES3, &placed);
-		assert_eq!(page_showing(5, &sessions, &pages.page_of), Some(1));
-		assert_eq!(page_showing(1, &sessions, &pages.page_of), Some(0));
-		assert_eq!(page_showing(4, &sessions, &pages.page_of), None); // nothing shown for it
+		let page = |sessions: &[Placed], pages: &Pages, stop| {
+			page_to_show(tour_session(sessions, Prefs::default(), stop).unwrap(), sessions, &pages.page_of)
+		};
+		assert_eq!(page(&sessions, &pages, Some(5)), Some(1));
+		assert_eq!(page(&sessions, &pages, Some(1)), Some(0));
+
+		// more on one desktop, or on none known, than a page has columns: the
+		// page of the one that waits, not the first with others of them
+		for on in [Some(0), None] {
+			let mut sessions: Vec<Placed> = (0..4).map(|_| (view(Working, 1), on)).collect();
+			sessions[3].0.state = Permission;
+			let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
+			assert_eq!(tour_stops(&sessions, Prefs::default()), [on]);
+			assert_eq!(page(&sessions, &paginate(&LANES3, &placed), on), Some(1), "{on:?}");
+		}
+	}
+
+	#[test]
+	fn summary_key_turns_the_deck_to_the_desktop_of_a_session_no_key_can_show() {
+		use State::*;
+		// every key is for Claude; the Codex session waits beside a Claude one
+		let codex = |state| View { tool: Codex, ..view(state, 1) };
+		let sessions =
+			[(view(Working, 1), Some(0)), (view(Working, 1), Some(1)), (codex(Permission), Some(1)), (codex(Permission), Some(2))];
+		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
+		let page_of = paginate(&[Some(Claude)], &placed).page_of;
+		assert_eq!(page_of, [Some(0), Some(1), None, None]);
+		assert_eq!(page_to_show(2, &sessions, &page_of), Some(1));
+		// nobody there that a key can show: the page stays
+		assert_eq!(page_to_show(3, &sessions, &page_of), None);
+	}
+
+	#[test]
+	fn summary_key_visits_the_sessions_with_no_desktop_as_one_stop() {
+		use State::*;
+		let sessions = [
+			(view(Done, 1), Some(0)),
+			(view(Input, 1), Some(1)),
+			(view(Done, 1), Some(2)),
+			(view(Input, 5), None),
+			(view(Permission, 9), None),
+			(view(Working, 1), None),
+		];
+		assert_eq!(tour_stops(&sessions, Prefs::default()), vec![None, Some(1), Some(0), Some(2)]);
+		assert_eq!(tour_session(&sessions, Prefs::default(), None), Some(4));
+		// they are on page 2, after the three desktops
+		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
+		assert_eq!(paginate(&LANES3, &placed).page_of[4], Some(1));
 	}
 
 	#[test]
 	fn summary_key_skips_tools_not_ticked_in_its_settings() {
 		use State::*;
 		let codex = |state, since| View { tool: Codex, ..view(state, since) };
-		let sessions = [(view(Done, 10), 4), (codex(Permission, 5), 2), (codex(Done, 1), 4)];
+		let sessions = [(view(Done, 10), Some(4)), (codex(Permission, 5), Some(2)), (codex(Done, 1), Some(4))];
 		let only_claude = Prefs { jump_claude: true, jump_codex: false };
-		assert_eq!(tour_stops(&sessions, only_claude), vec![4]);
-		assert_eq!(tour_session(&sessions, only_claude, 4), Some(0));
-		assert_eq!(tour_session(&sessions, Prefs { jump_claude: false, jump_codex: true }, 4), Some(2));
-		assert_eq!(tour_stops(&sessions, Prefs { jump_claude: false, jump_codex: true }), vec![2, 4]);
+		assert_eq!(tour_stops(&sessions, only_claude), vec![Some(4)]);
+		assert_eq!(tour_session(&sessions, only_claude, Some(4)), Some(0));
+		assert_eq!(tour_session(&sessions, Prefs { jump_claude: false, jump_codex: true }, Some(4)), Some(2));
+		assert_eq!(tour_stops(&sessions, Prefs { jump_claude: false, jump_codex: true }), vec![Some(2), Some(4)]);
 		assert!(tour_stops(&sessions, Prefs { jump_claude: false, jump_codex: false }).is_empty());
 	}
 
@@ -282,7 +342,7 @@ mod tests {
 	fn a_device_shows_the_page_it_was_on_and_arrows_point_to_waiting_sessions() {
 		use State::*;
 		// two pages: desktops 0 to 2, then desktop 5
-		let sessions = [(view(Done, 1), 0), (view(Done, 1), 1), (view(Done, 1), 2), (view(Permission, 1), 5)];
+		let sessions = [(view(Done, 1), Some(0)), (view(Done, 1), Some(1)), (view(Done, 1), Some(2)), (view(Permission, 1), Some(5))];
 		let placed: Vec<_> = sessions.iter().map(|(s, d)| (s.tool, *d)).collect();
 		let first = DevicePage::new(&LANES3, &placed, 0);
 		assert_eq!((first.page, first.pages, first.step(false), first.step(true)), (0, 2, None, Some(1)));

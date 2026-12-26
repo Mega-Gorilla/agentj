@@ -125,7 +125,7 @@ mod tests {
 		let sent = trim(
 			&event(
 				r#"{"hook_event_name":"PreToolUse","session_id":"s","tool_use_id":"t1","tool_name":"Bash","turn_id":"t",
-				"tool_input":{"command":"cat secret.txt"},"prompt":"private","reason":"other","cwd":null}"#,
+				"tool_input":{"command":"cat secret.txt"},"prompt":"private","prompt_id":"p","reason":"other","cwd":null}"#,
 			),
 			42,
 		);
