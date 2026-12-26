@@ -113,7 +113,7 @@ pub struct Session {
 	pub cwd: Option<String>,
 	pub transcript: Option<String>,
 	/// Claude: the id of the session that started this one, as its transcript
-	/// says, if one did. Empty: one did, but which cannot be read any more.
+	/// says, if one did. Empty: one did, but which cannot be told (any more).
 	#[serde(default)]
 	pub parent: Option<String>,
 	/// What the events say apart from approvals (never Permission / Reviewing;
@@ -273,10 +273,13 @@ impl Session {
 	/// Whether `w`, a window there is now, is the one recorded for it, and still
 	/// its own as far as can be told: one of its app has its name, or for a
 	/// while just the app's; what a terminal is titled says nothing. Handles
-	/// are used again, so it has to be of the kind that was recorded.
+	/// are used again, so one recorded as a terminal has to be one still.
 	pub fn is_own(&self, w: &WindowInfo) -> bool {
-		let terminal = self.desktop_from == Evidence::Terminal && typed_from(self.tool, &w.process) == Some(Evidence::Terminal);
-		self.window == Some(w.hwnd) && (self.is_app_titled(w) || is_untitled(self.tool, w) || terminal)
+		let as_recorded = match self.desktop_from {
+			Evidence::Terminal => typed_from(self.tool, &w.process) == Some(Evidence::Terminal),
+			_ => self.is_app_titled(w) || is_untitled(self.tool, w),
+		};
+		self.window == Some(w.hwnd) && as_recorded
 	}
 
 	/// Whether `w` may tell where this is. For a session that another one

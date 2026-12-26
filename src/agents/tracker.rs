@@ -112,6 +112,11 @@ impl Tracker {
 			session.state = State::Idle;
 			session.since = event.ts;
 			session.last = ended;
+			if tool == Tool::Claude && event.transcript_path.is_none() {
+				// it may be from the end alone, which says nothing of where
+				// to read one that goes on (`names::claude_transcript`)
+				session.transcript = None;
+			}
 		}
 		let before = session.shown(event.ts, codex_auto_review).0;
 
@@ -487,6 +492,8 @@ impl Tracker {
 		let parent = match read.parent {
 			None if read.whole && s.parent.is_some() => Some(String::new()),
 			None => s.parent.clone(),
+			// that one did is no news, unless it is all there is to be read
+			Some(found) if found.is_empty() && !read.whole && s.parent.is_some() => s.parent.clone(),
 			found => found,
 		};
 		if parent != s.parent {

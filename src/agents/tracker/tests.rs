@@ -1336,6 +1336,7 @@ fn only_a_window_with_its_name_shows_where_a_started_session_is() {
 	let on = |desktop: &str| (Some(desktop.to_owned()), None);
 	let guess = (Some("D1".to_owned()), Some("parent".to_owned()));
 	let own = at(7, window("child", "D3"));
+	let unknown = (None, None);
 	let fronts =
 		[at(2, window("Claude", "D2")), at(3, window("Somebody", "D2")), at(4, terminal("me@pc", "D2")), at(5, terminal("child", "D2"))];
 	for front in &fronts {
@@ -1372,6 +1373,21 @@ fn only_a_window_with_its_name_shows_where_a_started_session_is() {
 			assert!(place(&mut closed, &windows));
 			assert_eq!(where_to(&closed), guess, "{front:?}");
 		}
+		// nor by a prompt when it cannot be told which one started it, from the
+		// first time it is read, and after a restart
+		let mut t = tracker(vec![parent(), started()]);
+		prompt(&mut t, 10, front);
+		t.claude_read("Claude:c", "c.jsonl", read(Some("")), 11);
+		assert!(place(&mut t, &windows));
+		assert_eq!(where_to(&t), unknown, "{front:?}");
+		prompt(&mut t, 20, front);
+		assert_eq!(where_to(&t), unknown, "{front:?}");
+		let mut t = restarted(t);
+		prompt(&mut t, 30, front);
+		place(&mut t, &windows);
+		assert_eq!(where_to(&t), unknown, "{front:?}");
+		prompt(&mut t, 40, &own);
+		assert_eq!(where_to(&t), on("D3"), "{front:?}");
 		// one that no other started goes by any window it may be typed into
 		let mut t = tracker(vec![parent(), started()]);
 		prompt(&mut t, 10, front);
@@ -1504,6 +1520,17 @@ fn a_parent_goes_along_with_its_terminal_and_not_with_a_namesakes_window() {
 		place(&mut t, &[at(2, terminal(title, "D7")), at(9, window("parent", "D8"))]);
 		assert_eq!(where_to(&t), ("D8".to_owned(), Some(9)), "{title}");
 	}
+	// nor is a window of the app the terminal it was in, whatever its title
+	for title in ["Claude", "Other"] {
+		let mut t = tracker(vec![named("p"), child("c", "p", None)]);
+		prompt(&mut t, 10, &at(5, terminal("me@pc", "D1")));
+		for mut t in [tracker(t.sessions.values().cloned().collect()), restarted(t)] {
+			assert!(!place(&mut t, &[at(5, window(title, "D6"))]));
+			assert_eq!(where_to(&t).0, "D1", "{title}");
+			prompt(&mut t, 20, &at(8, terminal("me@pc", "D4")));
+			assert_eq!(where_to(&t), ("D4".to_owned(), Some(8)), "{title}");
+		}
+	}
 	// with no namesake, a window of the app with its name counts more
 	let mut t = tracker(vec![named("p"), child("c", "p", None)]);
 	prompt(&mut t, 10, &at(5, terminal("me@pc", "D1")));
@@ -1565,6 +1592,30 @@ fn a_session_first_heard_of_as_it_ends_still_leads_to_the_one_above() {
 	assert!(t.apply(Tool::Claude, end(3_000, "q.jsonl"), &[], &desktops(), false));
 	assert!(!t.apply(Tool::Claude, end(2_500, "p.jsonl"), &[], &desktops(), false));
 	assert_eq!(due(&t), Some(("q.jsonl".to_owned(), 0)));
+	// gone on, it is not read from where only its end said, but from where the
+	// hooks of a session at work say; also after a restart, before or since
+	let goes_on = |ts, path: Option<&str>| Event {
+		session_id: "p".to_owned(),
+		transcript_path: path.map(str::to_owned),
+		..ev("UserPromptSubmit", ts)
+	};
+	for (before, since) in [(false, false), (true, false), (false, true)] {
+		let mut t = tracker(t.sessions.values().cloned().collect());
+		t = if before { restarted(t) } else { t };
+		t.apply(Tool::Claude, goes_on(4_000, None), &[], &desktops(), false);
+		t = if since { restarted(t) } else { t };
+		assert!(t.sessions["Claude:p"].ended.is_none());
+		assert_eq!(due(&t), None);
+		t.apply(Tool::Claude, goes_on(5_000, Some("moved.jsonl")), &[], &desktops(), false);
+		assert_eq!(due(&t), Some(("moved.jsonl".to_owned(), 0)));
+		assert!(t.names_due(20_000).claude.iter().all(|d| !d.ended));
+	}
+	// that of a Codex thread is only ever opened in Codex's own folder
+	let thread = Session { transcript: Some("t.jsonl".to_owned()), ended: Some(1), ..Session::new(Tool::Codex, S, 0) };
+	let mut t = tracker(vec![thread]);
+	t.apply(Tool::Codex, ev("UserPromptSubmit", 10), &[], &desktops(), false);
+	let thread = &t.sessions[&key(Tool::Codex, S)];
+	assert_eq!((thread.ended, thread.transcript.as_deref()), (None, Some("t.jsonl")));
 }
 
 #[test]
@@ -1713,6 +1764,11 @@ fn what_a_transcript_says_is_kept_until_it_says_otherwise() {
 	assert!(!t.claude_read(&id, "c.jsonl", read(None, None, 30, true), 5));
 	assert!(t.claude_read(&id, "c.jsonl", read(None, Some("p"), 40, false), 6));
 	assert_eq!(t.sessions[&id].parent.as_deref(), Some("p"));
+	// that there was one says less than which
+	assert!(!t.claude_read(&id, "c.jsonl", read(None, Some(""), 50, false), 7));
+	assert_eq!(t.sessions[&id].parent.as_deref(), Some("p"));
+	assert!(t.claude_read(&id, "c.jsonl", read(None, Some(""), 50, true), 8));
+	assert_eq!(t.sessions[&id].parent.as_deref(), Some(""));
 	// none known, none found
 	let mut t = tracker(vec![Session { transcript: Some("c.jsonl".to_owned()), ..Session::new(Tool::Claude, "c", 0) }]);
 	assert!(!t.claude_read(&id, "c.jsonl", read(None, None, 30, true), 1));

@@ -66,7 +66,9 @@ pub fn claude_transcript(path: &Path, id: &str, mut offset: u64, ended: bool) ->
 	}
 	let (mut title, mut parent) = (None, None);
 	let read_to = each_line(&file, offset, |line| {
-		parent = started_by(line, id).or(parent.take());
+		if let Some(found) = started_by(line, id).filter(|found| !found.is_empty() || parent.is_none()) {
+			parent = Some(found);
+		}
 		if line.windows(14).any(|w| w == b"\"custom-title\"")
 			&& let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
 			&& value.get("type").and_then(|t| t.as_str()) == Some("custom-title")
@@ -84,8 +86,9 @@ pub fn claude_transcript(path: &Path, id: &str, mut offset: u64, ended: bool) ->
 /// Claude Code writes, first of all and again when it compacts, which sessions
 /// one comes from. Of those only the one that launched this very session
 /// counts: a fork's record also has who launched the session it was forked
-/// from. This is Claude Code's own format, which may change: then the parent
-/// is just not known.
+/// from. Empty when one did, but not one that can be told: Claude Code itself
+/// does not always know. This is its own format, which may change: then the
+/// parent is just not known.
 fn started_by(line: &[u8], id: &str) -> Option<String> {
 	// the type comes first; most lines are long and of other types
 	let start = &line[..line.len().min(256)];
@@ -97,12 +100,9 @@ fn started_by(line: &[u8], id: &str) -> Option<String> {
 		return None;
 	}
 	let text = |entry: &serde_json::Value, key: &str| entry.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-	value
-		.get("sessions")?
-		.as_array()?
-		.iter()
-		.filter(|e| text(e, "via").as_deref() == Some("launch") && text(e, "started").as_deref() == Some(id))
-		.find_map(|e| text(e, "id").filter(|parent| parent != id))
+	let launched = |e: &&serde_json::Value| text(e, "via").as_deref() == Some("launch") && text(e, "started").as_deref() == Some(id);
+	let parents = value.get("sessions")?.as_array()?.iter().filter(launched);
+	parents.map(|e| text(e, "id").filter(|parent| parent != id).unwrap_or_default()).min_by_key(String::is_empty)
 }
 
 /// Hand each complete line from byte `offset` on to `read`. Returns the offset
@@ -314,7 +314,17 @@ mod tests {
 		assert_eq!(parent(&from(&[launch("q", "other"), entry("other", "fork")].join(","))), None);
 		// resumed or compacted only: nobody started it
 		assert_eq!(parent(&from(&entry("s", "resume"))), None);
-		assert_eq!(parent(&from(&launch("s", "s"))), None);
+		// one did, but it does not say which: an unknown one, or in a way not
+		// known here
+		let unknown = "{\"type\":\"unknown\",\"id\":null,\"via\":\"launch\",\"started\":\"s\"}";
+		let renamed = "{\"session\":\"p\",\"via\":\"launch\",\"started\":\"s\"}";
+		for entry in [unknown, renamed, &launch("s", "s")] {
+			assert_eq!(parent(&from(entry)).as_deref(), Some(""), "{entry}");
+			for entries in [[entry, &launch("p", "s")], [&launch("p", "s"), entry]] {
+				assert_eq!(parent(&from(&entries.join(","))).as_deref(), Some("p"), "{entries:?}");
+			}
+		}
+		assert_eq!(parent(&from(&unknown.replace("\"s\"", "\"other\""))), None);
 		assert_eq!(parent("{\"type\":\"user\",\"text\":\"\\\"derived-from\\\"\"}"), None);
 
 		// read along with the title, and only from what was added
@@ -331,6 +341,11 @@ mod tests {
 		};
 		assert_eq!(claude_transcript(&path, "s", 0, false), read(Some("Child"), Some("p"), true));
 		assert_eq!(claude_transcript(&path, "s", end, false), read(None, None, false));
+		// which one is kept, when a later line does not say; it alone does not
+		std::fs::write(&path, format!("{}\n{}\n", from(&launch("p", "s")), from(unknown))).unwrap();
+		assert_eq!(claude_transcript(&path, "s", 0, false).parent.as_deref(), Some("p"));
+		std::fs::write(&path, format!("{}\n", from(unknown))).unwrap();
+		assert_eq!(claude_transcript(&path, "s", 0, false).parent.as_deref(), Some(""));
 		// a shorter file in its place is read from its start
 		std::fs::write(&path, "{}\n").unwrap();
 		assert_eq!(claude_transcript(&path, "s", end, false), ClaudeRead { title: None, parent: None, read_to: 3, whole: true });
