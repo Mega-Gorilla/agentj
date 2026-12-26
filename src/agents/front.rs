@@ -3,7 +3,8 @@
 //! A prompt's hook arrives a moment after the prompt was sent (about 2 s for
 //! Codex), by which time the user may have clicked another window. Asking
 //! "what is in front now" then misses the window the prompt was typed into,
-//! so a short history is kept instead.
+//! so a short history is kept instead. It says which window that was, not
+//! where it is: it may have been moved since (`desktops_now`).
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -57,6 +58,13 @@ pub fn around(sent: u64, since: u64) -> Vec<WindowInfo> {
 	in_front_around(HISTORY.lock().unwrap_or_else(|p| p.into_inner()).make_contiguous(), sent, since)
 }
 
+/// The desktop each of `windows`, from the history, is on now. None where that
+/// cannot be told, the window has closed, or its handle is that of another
+/// program now. `now` looks a handle up.
+pub fn desktops_now(windows: &[WindowInfo], now: impl Fn(isize) -> Option<WindowInfo>) -> Vec<Option<String>> {
+	windows.iter().map(|w| now(w.hwnd).filter(|n| n.process == w.process)?.desktop).collect()
+}
+
 fn in_front_around(history: &[(u64, WindowInfo)], sent: u64, since: u64) -> Vec<WindowInfo> {
 	// The one in front at a time is the last that came to the front by then.
 	let at = |time: u64| history.iter().rposition(|(at, _)| *at <= time).unwrap_or(0);
@@ -92,6 +100,19 @@ mod tests {
 		// a period starting after the send still reaches back to the send
 		assert_eq!(titles(&history, 150, 350), ["a", "d", "c", "b"]);
 		assert!(titles(&[], 0, 0).is_empty());
+	}
+
+	#[test]
+	fn where_a_window_is_now_is_looked_up_if_it_is_still_the_same_programs() {
+		let at = |hwnd, title: &str, desktop: Option<&str>| WindowInfo { hwnd, desktop: desktop.map(str::to_owned), ..window(title) };
+		let now = |hwnd| match hwnd {
+			1 => Some(at(1, "another title", Some("D3"))),
+			2 => Some(at(2, "b", None)),
+			3 => Some(WindowInfo { process: "q".to_owned(), ..at(3, "c", Some("D3")) }),
+			_ => None,
+		};
+		let then = [(1, "a"), (2, "b"), (3, "c"), (4, "d")].map(|(hwnd, title)| at(hwnd, title, Some("D1")));
+		assert_eq!(desktops_now(&then, now), [Some("D3".to_owned()), None, None, None]);
 	}
 
 	#[test]

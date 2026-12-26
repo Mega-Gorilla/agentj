@@ -151,20 +151,22 @@ fn on_event(tool: Tool, mut event: Event) {
 		event.ts = now_ms();
 	}
 	// For a prompt: the windows it may have been typed into, likeliest first.
-	let recent = if event.hook == Hook::UserPromptSubmit {
+	let (recent, now) = if event.hook == Hook::UserPromptSubmit {
 		let (delay, within) = prompt_timing_ms(tool);
 		let recent = front::around(event.ts.saturating_sub(delay), event.ts.saturating_sub(within));
 		let seen: Vec<_> = recent.iter().map(|w| (w.process.as_str(), w.title.as_str())).collect();
 		log::info!("{tool:?} prompt, in front around then (likeliest first): {seen:?}");
-		recent
+		let now = front::desktops_now(&recent, crate::win::window::at);
+		(recent, now)
 	} else {
-		Vec::new()
+		Default::default()
 	};
 	let asks = tool == Tool::Codex && event.hook == Hook::PermissionRequest;
 	let desktops = crate::desktops::get().snapshot().ids;
 	let any = {
 		let mut tracker = tracker();
 		let read = read_late(&mut tracker);
+		let recent = tracker.where_now(tool, &event.session_id, recent, now, &desktops);
 		tracker.apply(tool, event, &recent, &desktops, auto_review()) || read
 	};
 	if any {

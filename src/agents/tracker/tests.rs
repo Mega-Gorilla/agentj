@@ -1914,6 +1914,47 @@ fn a_session_first_heard_of_in_the_middle_of_a_turn_is_shown() {
 	assert!(views(&t, 21, false).is_empty());
 }
 
+/// The history says which window a prompt was typed into, not where that is
+/// now: it may have been moved since it came to the front.
+#[test]
+fn a_prompt_does_not_take_a_session_back_to_where_its_window_was() {
+	let app = |hwnd, title: &str, desktop: &str| at(hwnd, window(title, desktop));
+	for other in ["other", "parent"] {
+		let start = || {
+			let sessions = [("p", "parent"), ("b", other)].map(|(id, name)| named(Tool::Claude, id, name, None));
+			tracker(sessions.into_iter().chain([child("c", "p", None)]).collect())
+		};
+		// the parent's window, as when it came to the front, and one in front
+		// of it now; `now` is where they are, as far as can be told
+		let prompt = |t: &mut Tracker, ts, now: [Option<&str>; 2]| {
+			let event = |hook, ts| Event { session_id: "p".to_owned(), ..ev(hook, ts) };
+			let recent = vec![app(1, "parent", "D1"), app(2, "Somebody", "D1")];
+			let recent = t.where_now(Tool::Claude, "p", recent, now.map(|d| d.map(str::to_owned)).into(), &desktops());
+			t.apply(Tool::Claude, event("Stop", ts), &[], &desktops(), false);
+			t.apply(Tool::Claude, event("UserPromptSubmit", ts + 1), &recent, &desktops(), false);
+			(t.sessions["Claude:p"].desktop.clone().unwrap(), shown(t, "c").desktop.unwrap(), shown(t, "c").window)
+		};
+		let on = |d: &str, window| (d.to_owned(), d.to_owned(), Some(window));
+		// a first place: from the history only if there is nothing better
+		assert_eq!(prompt(&mut start(), 10, [Some("D2"), Some("D1")]), on("D2", 1), "{other}");
+		let mut t = start();
+		assert_eq!(prompt(&mut t, 10, [None, None]), on("D1", 1), "{other}");
+		// moved, and seen there: also when that cannot be told this time
+		assert!(place(&mut t, &[app(1, "parent", "D3"), app(2, "Somebody", "D1")]));
+		assert_eq!(prompt(&mut t, 20, [Some("D3"), Some("D1")]), on("D3", 1), "{other}");
+		assert_eq!(prompt(&mut t, 30, [None, Some("D1")]), on("D3", 1), "{other}");
+		// which says nothing of another window
+		let recent = vec![app(2, "Somebody", "D1"), app(1, "parent", "D1")];
+		let recent = t.where_now(Tool::Claude, "p", recent, vec![None, None], &desktops());
+		assert_eq!(recent, [app(2, "Somebody", "D1"), app(1, "parent", "D3")]);
+		// moved, and not seen there yet
+		assert_eq!(prompt(&mut t, 40, [Some("D4"), Some("D1")]), on("D4", 1), "{other}");
+		// the desktop recorded is gone: that says nothing
+		t.sessions.get_mut("Claude:p").unwrap().desktop = Some("gone".to_owned());
+		assert_eq!(prompt(&mut t, 50, [None, Some("D1")]).0, "D1", "{other}");
+	}
+}
+
 /// Whatever is done with the windows of two sessions of the same name, in any
 /// order, a child stays with its parent's window for as long as that is open.
 #[test]
@@ -1965,6 +2006,18 @@ fn a_child_stays_with_its_parents_window_whatever_happens_to_a_namesakes() {
 					for _ in 0..pick(3) {
 						recent.insert(pick(recent.len() as u64 + 1) as usize, windows[pick(3) as usize].clone());
 					}
+					// some were on another desktop when they came to the
+					// front, and where the parent's is cannot always be told
+					let mut now: Vec<_> = recent.iter().map(|w| w.desktop.clone()).collect();
+					for (w, now) in recent.iter_mut().zip(&mut now) {
+						if pick(2) == 0 {
+							w.desktop = Some(format!("D{}", pick(5)));
+						}
+						if w.hwnd == 1 && pick(2) == 0 {
+							*now = None;
+						}
+					}
+					let recent = t.where_now(Tool::Claude, id, recent, now, &desktops());
 					t.apply(Tool::Claude, event(id, "Stop", ts), &[], &desktops(), false);
 					t.apply(Tool::Claude, event(id, "UserPromptSubmit", ts + 1), &recent, &desktops(), false);
 				}
@@ -1983,6 +2036,11 @@ fn a_child_stays_with_its_parents_window_whatever_happens_to_a_namesakes() {
 					t.apply(Tool::Claude, event("c", "UserPromptSubmit", ts + 1), &[front], &desktops(), false);
 				}
 				_ => {}
+			}
+			// nothing but a move waits for the windows to be looked at
+			if what > 1 {
+				let view = shown(&t, "c");
+				assert_eq!((view.desktop, view.window), (windows[0].desktop.clone(), Some(1)), "run {run}, not looked: {done:?}");
 			}
 			// which desktop a window is on cannot be told now and then
 			if what == 10 {

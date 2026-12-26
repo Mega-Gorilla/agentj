@@ -76,7 +76,7 @@ impl Tracker {
 	/// Apply one hook event. Returns whether anything may have changed.
 	///
 	/// `recent` is the windows that were in front around the time of a
-	/// prompt, likeliest first (see `front::around`); `desktops` the GUIDs of
+	/// prompt, likeliest first (see `front::around`, `where_now`); `desktops` the GUIDs of
 	/// the desktops there are now.
 	pub fn apply(&mut self, tool: Tool, mut event: Event, recent: &[WindowInfo], desktops: &[String], codex_auto_review: bool) -> bool {
 		// Codex reports its subagents with agent_*, under the parent's session
@@ -153,6 +153,29 @@ impl Tracker {
 			log::info!("{tool:?} {}: {before:?} -> {after:?} ({})", session.label(), event.hook.name());
 		}
 		true
+	}
+
+	/// The windows in front around a prompt of session `id` (`recent`, from the
+	/// history), each with the desktop it is on: as looked up just now (`now`,
+	/// `front::desktops_now`), or if that could not be told, for the window
+	/// recorded for the session, as recorded: that was looked up later than the
+	/// history was. Else, as when it came to the front.
+	pub fn where_now(
+		&self,
+		tool: Tool,
+		id: &str,
+		mut recent: Vec<WindowInfo>,
+		now: Vec<Option<String>>,
+		desktops: &[String],
+	) -> Vec<WindowInfo> {
+		let session = self.sessions.get(&key(tool, id)).filter(|s| s.on_one_of(desktops));
+		for (w, now) in recent.iter_mut().zip(now) {
+			let recorded = || session.filter(|s| s.is_recorded(w)).and_then(|s| s.desktop.clone());
+			if let Some(desktop) = now.or_else(recorded) {
+				w.desktop = Some(desktop);
+			}
+		}
+		recent
 	}
 
 	/// The sessions of `tool` but `key`: a window titled with the name of one
