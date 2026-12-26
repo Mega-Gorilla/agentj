@@ -336,6 +336,10 @@ impl Tracker {
 	/// Any window may be in front then, so its place counts only when the
 	/// window had its name (`Session::backed`), and is given up otherwise.
 	///
+	/// Nor does such a session take a window recorded for another one, whose
+	/// title is not that one's name, before that name was read again: it may
+	/// be the other that has got the same name (`renames_to_read`).
+	///
 	/// A Claude window titled just "Claude" says nothing of whose it is, but
 	/// for the one recorded for a session, whose title is gone for a while. Not
 	/// even to a session of that name: a session whose place is not known is
@@ -348,13 +352,15 @@ impl Tracker {
 				s.give_up_unbacked_place(windows);
 			}
 		}
+		let renamed = self.renames_to_read(tool, windows);
 		let recorded = |s: &Session| windows.iter().find(|w| s.is_recorded(w)).map(|w| w.hwnd);
 		let names: Vec<(String, String, Option<isize>)> =
 			self.sessions.iter().filter(|(_, s)| s.tool == tool).filter_map(|(k, s)| Some((k.clone(), s.title()?, recorded(s)))).collect();
 		for (k, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
 			let its_name = |w: &WindowInfo| s.is_app_titled(w);
 			let untitled = |w: &WindowInfo| is_untitled(tool, w);
-			let named = || windows.iter().filter(|w| its_name(w) && !untitled(w) && w.desktop.is_some());
+			let in_doubt = |w: &WindowInfo| s.parent.is_some() && !s.is_recorded(w) && renamed.contains(&w.hwnd);
+			let named = || windows.iter().filter(|w| its_name(w) && !untitled(w) && w.desktop.is_some() && !in_doubt(w));
 			let own = windows.iter().find(|w| s.is_own(w));
 			let title = s.title();
 			let namesakes = || names.iter().filter(|(other, n, _)| tool == Tool::Claude && other != k && Some(n) == title.as_ref());
@@ -382,6 +388,29 @@ impl Tracker {
 			}
 		}
 		self.sessions.iter().any(|(k, s)| before.get(k) != Some(&s.placement()))
+	}
+
+	/// Those of `windows` that are recorded for a Claude session and have a
+	/// title that is not its name, before that name was read again: a renamed
+	/// session's window has the new name some time before we read it. Has those
+	/// names read next (`names_due`); one that cannot be read stays as it is.
+	/// None for Codex: only Claude sessions are known to start one another.
+	fn renames_to_read(&mut self, tool: Tool, windows: &[WindowInfo]) -> HashSet<isize> {
+		let mut to_read = HashSet::new();
+		for s in self.sessions.values_mut().filter(|s| tool == Tool::Claude && s.tool == tool) {
+			let other = windows.iter().find(|w| s.is_recorded(w) && !s.is_own(w));
+			let Some(w) = other else {
+				s.retitled = None;
+				continue;
+			};
+			if s.retitled.as_ref().is_none_or(|(title, _)| *title != w.title) {
+				s.retitled = Some((w.title.clone(), s.transcript.is_none()));
+			}
+			if s.name_to_read() {
+				to_read.insert(w.hwnd);
+			}
+		}
+		to_read
 	}
 
 	/// Remove sessions that look closed, for the refresh key. Returns their
@@ -453,8 +482,9 @@ impl Tracker {
 	pub fn names_due(&self, now: u64) -> NamesDue {
 		let above = &self.above_live();
 		let due = |tool: Tool| {
-			let wanted = move |k: &String, s: &Session| s.tool == tool && (s.ended.is_none() || above.contains(k));
-			self.sessions.iter().filter(move |(k, s)| wanted(k, s) && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS)
+			let wanted = move |k: &String, s: &Session| s.ended.is_none() || above.contains(k);
+			let due = move |k: &String, s: &Session| wanted(k, s) && now.saturating_sub(s.name_checked) >= NAME_REFRESH_MS;
+			self.sessions.iter().filter(move |(k, s)| s.tool == tool && (due(k, s) || s.name_to_read()))
 		};
 		NamesDue {
 			claude: due(Tool::Claude)
@@ -514,6 +544,9 @@ impl Tracker {
 	pub fn claude_read(&mut self, key: &str, path: &str, read: ClaudeRead, now: u64) -> bool {
 		let Some(s) = self.read_from(key, path) else { return false };
 		s.name_checked = now;
+		if let Some((_, read)) = &mut s.retitled {
+			*read = true;
+		}
 		s.title_offset = read.read_to;
 		let mut any = false;
 		if read.title.is_some() && read.title != s.name {

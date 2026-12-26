@@ -146,6 +146,12 @@ pub struct Session {
 	/// recorded before we started: this is not saved.
 	#[serde(skip)]
 	pub backed: Option<bool>,
+	/// `window` had the title of something else when last looked: that title,
+	/// and whether the name was read from disk after it was first seen there,
+	/// if it can be. Until then it may be the new name of this very session
+	/// (`Tracker::renames_to_read`).
+	#[serde(skip)]
+	pub retitled: Option<(String, bool)>,
 	/// A prompt has been typed into this session since we started tracking
 	/// it, as its hook says, or that of a turn going on (`event::in_turn`).
 	#[serde(default)]
@@ -201,6 +207,7 @@ impl Session {
 			typed_in: false,
 			window_gone: false,
 			backed: None,
+			retitled: None,
 			prompted: false,
 			hidden: false,
 			asks: Vec::new(),
@@ -324,6 +331,11 @@ impl Session {
 		if self.desktop.take().is_some() {
 			log::info!("{:?} {}: started by another session, and no window has its name: place given up", self.tool, self.label());
 		}
+	}
+
+	/// Whether its window has a title that may be its new name (`retitled`).
+	pub fn name_to_read(&self) -> bool {
+		matches!(self.retitled, Some((_, false)))
 	}
 
 	/// The id of the session that started this one, if that can be told.

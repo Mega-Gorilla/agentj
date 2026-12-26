@@ -1830,6 +1830,90 @@ fn a_child_named_like_another_session_is_not_taken_for_it() {
 	}
 }
 
+/// A window shows a new name before we read it from disk: that of another
+/// session, renamed to the name of a child, is not taken for the child's.
+#[test]
+fn a_child_does_not_take_the_window_of_a_session_renamed_to_its_name() {
+	let read = |title: Option<&str>| ClaudeRead { title: title.map(str::to_owned), parent: None, read_to: 9, whole: false };
+	for ended in [None, Some(1)] {
+		// not due by itself: read a moment ago, or ended
+		let x =
+			Session { transcript: Some("x.jsonl".to_owned()), ended, name_checked: 1_000, ..named(Tool::Claude, "x", "other", Some("D2")) };
+		let start = |x: &Session| {
+			let x = Session { window: Some(2), desktop_from: Evidence::App, ..x.clone() };
+			tracker(vec![named(Tool::Claude, "p", "parent", Some("D1")), x, child("c", "p", None)])
+		};
+		let due = |t: &Tracker| t.names_due(1_000).claude.into_iter().any(|d| d.id == "x");
+		let guess = |t: &Tracker| {
+			let view = shown(t, "c");
+			let recorded = t.sessions[&key(Tool::Claude, "c")].placement();
+			assert_eq!((recorded.0, recorded.2), (None, None), "{ended:?}");
+			assert_eq!(
+				(view.desktop.as_deref(), view.by_parent.as_deref(), view.window),
+				(Some("D1"), Some("parent"), Some(1)),
+				"{ended:?}"
+			);
+		};
+		let windows = |title: &str| [at(1, window("parent", "D1")), at(2, window(title, "D2"))];
+
+		// renamed: a guess before its name is read, and after
+		let mut t = start(&x);
+		place(&mut t, &windows("other"));
+		assert!(!due(&t));
+		for _ in 0..2 {
+			place(&mut t, &windows("c"));
+			assert!(due(&t), "{ended:?}");
+			guess(&t);
+		}
+		assert!(t.claude_read("Claude:x", "x.jsonl", read(Some("c")), 1_000));
+		for _ in 0..2 {
+			place(&mut t, &windows("c"));
+			assert!(!due(&t));
+			guess(&t);
+		}
+
+		// not renamed: the window shows the child now
+		let mut t = start(&x);
+		place(&mut t, &windows("c"));
+		guess(&t);
+		t.claude_read("Claude:x", "x.jsonl", read(None), 1_000);
+		assert!(place(&mut t, &windows("c")));
+		let own = |t: &Tracker| (shown(t, "c").desktop, shown(t, "c").by_parent, shown(t, "c").window);
+		assert_eq!(own(&t), (Some("D2".to_owned()), None, Some(2)), "{ended:?}");
+		// that was read before it had this name: another title, read anew
+		let mut t = start(&x);
+		place(&mut t, &windows("something"));
+		t.claude_read("Claude:x", "x.jsonl", read(None), 1_000);
+		place(&mut t, &windows("c"));
+		assert!(due(&t));
+		guess(&t);
+
+		// a window of its own elsewhere is the child's all the same
+		let mut t = start(&x);
+		let [parent, renamed] = windows("c");
+		assert!(place(&mut t, &[renamed, parent, at(3, window("c", "D3"))]));
+		assert_eq!(own(&t), (Some("D3".to_owned()), None, Some(3)), "{ended:?}");
+		// one that no other started does not wait: it has a window
+		let mut t = start(&x);
+		t.sessions.get_mut("Claude:c").unwrap().parent = None;
+		place(&mut t, &windows("c"));
+		assert_eq!(own(&t), (Some("D2".to_owned()), None, Some(2)), "{ended:?}");
+		// with no transcript there is nothing to wait for
+		let mut t = start(&Session { transcript: None, ..x.clone() });
+		place(&mut t, &windows("c"));
+		assert_eq!(own(&t), (Some("D2".to_owned()), None, Some(2)), "{ended:?}");
+	}
+}
+
+#[test]
+fn a_window_that_shows_another_codex_thread_has_no_names_read() {
+	let thread = Session { transcript: Some("a.jsonl".to_owned()), name_checked: 1_000, ..named(Tool::Codex, "a", "one", Some("D1")) };
+	let mut t = tracker(vec![Session { window: Some(1), desktop_from: Evidence::App, ..thread }]);
+	let shows = |title: &str| WindowInfo { title: title.to_owned(), ..at(1, chatgpt("D1")) };
+	t.place_by_names(Tool::Codex, &[shows("two")], &desktops());
+	assert!(!t.names_due(1_000).codex);
+}
+
 #[test]
 fn windows_named_like_a_child_on_several_desktops_leave_it_with_its_parent() {
 	let mut t = tracker(vec![named(Tool::Claude, "p", "parent", Some("D1")), child("c", "p", None)]);
