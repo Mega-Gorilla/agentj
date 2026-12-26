@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::event::{Event, Hook};
 use super::model::{State, Tool};
-use super::windows::{is_titled, is_untitled, typed_from};
+use super::windows::{is_still, is_titled, is_untitled, typed_from};
 use crate::win::window::WindowInfo;
 
 /// A session still "working" with no event for this long is shown as unknown
@@ -252,12 +252,13 @@ impl Session {
 		if evidence < self.desktop_from {
 			return false;
 		}
-		self.desktop_from = evidence;
-		if window.hwnd != 0 && self.window != Some(window.hwnd) {
+		let same = self.window == Some(window.hwnd) && (self.desktop_from == evidence || self.desktop_from == Evidence::Unknown);
+		if window.hwnd != 0 && !same {
 			self.window = Some(window.hwnd);
 			self.typed_in = false;
 			self.window_gone = false;
 		}
+		self.desktop_from = evidence;
 		if self.desktop.as_deref() == Some(desktop) {
 			return false;
 		}
@@ -270,16 +271,17 @@ impl Session {
 		typed_from(self.tool, &w.process) == Some(Evidence::App) && self.name.as_deref().is_some_and(|name| is_titled(w, name))
 	}
 
-	/// Whether `w`, a window there is now, is the one recorded for it, and still
-	/// its own as far as can be told: one of its app has its name, or for a
-	/// while just the app's; what a terminal is titled says nothing. Handles
-	/// are used again, so one recorded as a terminal has to be one still.
+	/// Whether `w`, a window there is now, is the one recorded for it, as far as
+	/// its handle and its kind tell (`is_still`).
+	pub fn is_recorded(&self, w: &WindowInfo) -> bool {
+		self.window == Some(w.hwnd) && is_still(self.tool, self.desktop_from, w)
+	}
+
+	/// Whether `w` is the window recorded for it, and still its own as far as
+	/// can be told: one of its app has its name, or for a while just the app's;
+	/// what a terminal is titled says nothing.
 	pub fn is_own(&self, w: &WindowInfo) -> bool {
-		let as_recorded = match self.desktop_from {
-			Evidence::Terminal => typed_from(self.tool, &w.process) == Some(Evidence::Terminal),
-			_ => self.is_app_titled(w) || is_untitled(self.tool, w),
-		};
-		self.window == Some(w.hwnd) && as_recorded
+		self.is_recorded(w) && (self.desktop_from == Evidence::Terminal || self.is_app_titled(w) || is_untitled(self.tool, w))
 	}
 
 	/// Whether `w` may tell where this is. For a session that another one
@@ -312,6 +314,11 @@ impl Session {
 			log::info!("{:?} {}: started by another session, and no window has its name: place given up", self.tool, self.label());
 		}
 		gone
+	}
+
+	/// The id of the session that started this one, if that can be told.
+	pub fn started_by(&self) -> Option<&str> {
+		self.parent.as_deref().filter(|id| !id.is_empty())
 	}
 
 	/// Its name, or failing that its folder.

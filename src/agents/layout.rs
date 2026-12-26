@@ -245,6 +245,7 @@ mod tests {
 			by_parent: None,
 			title: None,
 			window: None,
+			window_from: Default::default(),
 			detail: Default::default(),
 		}
 	}

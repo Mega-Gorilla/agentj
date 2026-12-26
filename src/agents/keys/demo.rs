@@ -47,6 +47,7 @@ fn sample(id: usize, (tool, label, state, desktop, age): (Tool, &str, State, usi
 		by_parent: None,
 		title: None,
 		window: None,
+		window_from: Default::default(),
 		detail,
 	})
 }

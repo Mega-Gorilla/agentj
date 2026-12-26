@@ -38,6 +38,13 @@ pub fn typed_from(tool: Tool, process: &str) -> Option<Evidence> {
 	}
 }
 
+/// Whether `window`, by its handle the one recorded as `kind` for a session of
+/// this tool, is of that kind still: once a window has closed, its handle may
+/// be used again for any other.
+pub fn is_still(tool: Tool, kind: Evidence, window: &WindowInfo) -> bool {
+	typed_from(tool, &window.process).is_some_and(|now| now == kind || kind == Evidence::Unknown)
+}
+
 /// Whether `window` is titled with the session name `name`, alone or, for the
 /// Claude app, with the app's own name after it (`CLAUDE_TITLE_END`).
 pub fn is_titled(window: &WindowInfo, name: &str) -> bool {
@@ -96,8 +103,8 @@ pub fn chatgpt_threads() -> Vec<WindowInfo> {
 /// from the shown windows of its tool's app (`windows`, front first) and the
 /// window that placed it (`remembered`, if it is still there), in this order:
 /// - an app window titled with the session's name (Claude's window for it);
-/// - the remembered window, if it is still the app or a terminal (a handle
-///   can be reused by another program once its window has closed);
+/// - the remembered window, if it is still the app, or a terminal, as it was
+///   (`is_still`);
 /// - Claude: a window titled just "Claude";
 /// - the app window in front.
 ///
@@ -120,7 +127,7 @@ pub(super) fn pick_window(view: &View, desktop: &str, remembered: Option<&Window
 		its().or_else(|| named().next())
 	};
 	let known =
-		view.title.as_deref().and_then(titled).or_else(|| remembered.filter(here).filter(|w| typed_from(view.tool, &w.process).is_some()));
+		view.title.as_deref().and_then(titled).or_else(|| remembered.filter(here).filter(|w| is_still(view.tool, view.window_from, w)));
 	let any = || if view.tool == Tool::Claude { untitled() } else { None }.or_else(|| windows.iter().find(here));
 	known.or_else(|| if guess { None } else { any() }).map(|w| w.hwnd)
 }
@@ -174,6 +181,7 @@ mod tests {
 			by_parent: None,
 			title: Some(label.to_owned()),
 			window: None,
+			window_from: Evidence::Unknown,
 			detail: Detail::default(),
 		}
 	}
@@ -251,6 +259,18 @@ mod tests {
 		let other = WindowInfo { process: "notepad".to_owned(), ..at(9, terminal("~", "D2")) };
 		assert_eq!(pick_window(&view, "D2", Some(&other), &windows), Some(1));
 		assert_eq!(pick_window(&view, "D2", Some(&at(9, terminal("~", "D4"))), &windows), Some(1));
+		// nor to a window of the other kind, whatever its title: for a guess,
+		// no other will do
+		let guess = View { by_parent: Some("parent".to_owned()), title: Some("parent".to_owned()), ..view.clone() };
+		let one_of = |kind| if kind == Evidence::App { window } else { terminal };
+		for (was, now) in [(Evidence::Terminal, Evidence::App), (Evidence::App, Evidence::Terminal)] {
+			for title in [CLAUDE_APP_TITLE, "other"] {
+				let [closed, still] = [now, was].map(|kind| at(9, one_of(kind)(title, "D2")));
+				let picked = |view: &View, w| pick_window(&View { window_from: was, ..view.clone() }, "D2", Some(w), &windows);
+				assert_eq!((picked(&guess, &closed), picked(&view, &closed)), (None, Some(1)), "{was:?} {title}");
+				assert_eq!((picked(&guess, &still), picked(&view, &still)), (Some(9), Some(9)), "{was:?} {title}");
+			}
+		}
 	}
 
 	#[test]

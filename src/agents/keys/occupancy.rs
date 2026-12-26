@@ -127,6 +127,7 @@ mod tests {
 			by_parent: None,
 			title: None,
 			window: None,
+			window_from: Default::default(),
 			detail: Detail::default(),
 		};
 		(view, Some(desktop))

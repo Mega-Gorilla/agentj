@@ -8,7 +8,7 @@ use super::event::{Event, Hook, in_turn, next_state};
 use super::model::{Detail, State, Tool, View};
 use super::names::ClaudeRead;
 use super::session::{Evidence, REVIEW_OVERDUE_MS, Session};
-use super::windows::{CLAUDE_APP_TITLE, is_titled, is_untitled, typed_from};
+use super::windows::{CLAUDE_APP_TITLE, is_still, is_titled, is_untitled, typed_from};
 use crate::win::window::WindowInfo;
 
 /// The refresh key removes a Codex session with no known desktop once it has
@@ -160,7 +160,13 @@ impl Tracker {
 	fn others(&self, tool: Tool, key: &str) -> Vec<Other> {
 		let others = self.sessions.iter().filter(|(k, s)| *k != key && s.tool == tool);
 		others
-			.filter_map(|(_, s)| Some(Other { name: s.name.clone()?, typed_in: s.window.filter(|_| s.typed_in), ended: s.ended.is_some() }))
+			.filter_map(|(_, s)| {
+				Some(Other {
+					name: s.name.clone()?,
+					typed_in: s.window.filter(|_| s.typed_in).map(|w| (w, s.desktop_from)),
+					ended: s.ended.is_some(),
+				})
+			})
 			.collect()
 	}
 
@@ -172,13 +178,13 @@ impl Tracker {
 			.filter(|(_, s)| s.visible())
 			.map(|(id, s)| {
 				let (state, since) = s.shown(now, codex_auto_review);
-				let (mut window, mut by_parent, mut title) = (s.window, None, Some(s.label()));
+				let (mut window, mut by_parent, mut title) = ((s.window, s.desktop_from), None, Some(s.label()));
 				let (desktop, placed_by) = if s.on_one_of(desktops) {
 					(s.desktop.clone(), s.desktop_from.label())
 				} else if let Some(desktop) = s.desktop.is_none().then(|| self.namesake_desktop(s)).flatten() {
 					(Some(desktop), "Claude namesake")
 				} else if let Some(parent) = self.placed_ancestor(s, desktops) {
-					window = parent.window;
+					window = (parent.window, parent.desktop_from);
 					by_parent = Some(parent.label());
 					// a folder is no title: another session's window may have it
 					title = parent.title();
@@ -203,7 +209,8 @@ impl Tracker {
 					desktop,
 					by_parent,
 					title,
-					window,
+					window: window.0,
+					window_from: window.1,
 					detail,
 				}
 			})
@@ -247,14 +254,14 @@ impl Tracker {
 	/// that started that, and so on. A guess, so it is not stored: its own
 	/// window, or a prompt, says better.
 	fn placed_ancestor(&self, s: &Session, desktops: &[String]) -> Option<&Session> {
-		let mut parent = s.parent.as_deref()?;
+		let mut parent = s.started_by()?;
 		// no more steps than there are sessions: they may name each other
 		for _ in 0..self.sessions.len() {
 			let above = self.sessions.get(&key(s.tool, parent))?;
 			if above.on_one_of(desktops) {
 				return Some(above);
 			}
-			parent = above.parent.as_deref()?;
+			parent = above.started_by()?;
 		}
 		None
 	}
@@ -266,7 +273,7 @@ impl Tracker {
 	fn above_live(&self) -> HashSet<String> {
 		let mut above = HashSet::new();
 		for mut s in self.sessions.values().filter(|s| s.ended.is_none()) {
-			while let Some(up) = s.parent.as_deref().map(|p| key(s.tool, p)) {
+			while let Some(up) = s.started_by().map(|p| key(s.tool, p)) {
 				let Some(parent) = self.sessions.get(&up) else { break };
 				if !above.insert(up) {
 					break; // been there: they may name each other
@@ -315,13 +322,13 @@ impl Tracker {
 		for (_, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
 			any |= s.parent.is_some() && s.give_up_unbacked_place(windows);
 		}
+		let recorded = |s: &Session| windows.iter().find(|w| s.is_recorded(w)).map(|w| w.hwnd);
 		let names: Vec<(String, String, Option<isize>)> =
-			self.sessions.iter().filter(|(_, s)| s.tool == tool).filter_map(|(k, s)| Some((k.clone(), s.title()?, s.window))).collect();
+			self.sessions.iter().filter(|(_, s)| s.tool == tool).filter_map(|(k, s)| Some((k.clone(), s.title()?, recorded(s)))).collect();
 		for (k, s) in self.sessions.iter_mut().filter(|(k, s)| s.tool == tool && (s.ended.is_none() || above.contains(*k))) {
 			let its_name = |w: &WindowInfo| s.is_app_titled(w);
 			let untitled = |w: &WindowInfo| is_untitled(tool, w);
 			let named = || windows.iter().filter(|w| its_name(w) && !untitled(w) && w.desktop.is_some());
-			let recorded = |w: &&WindowInfo| s.window == Some(w.hwnd);
 			let own = windows.iter().find(|w| s.is_own(w));
 			let title = s.title();
 			let namesakes = || names.iter().filter(|(other, n, _)| tool == Tool::Claude && other != k && Some(n) == title.as_ref());
@@ -333,7 +340,7 @@ impl Tracker {
 				let known = s.ended.is_none() && s.on_one_of(desktops);
 				own.or_else(|| first.filter(|_| known).and_then(|_| named().find(|w| !anothers(w))))
 			} else if named().next().is_some() {
-				first.map(|first| named().find(recorded).unwrap_or(first))
+				first.map(|first| named().find(|w| s.is_recorded(w)).unwrap_or(first))
 			} else {
 				own
 			};
@@ -388,7 +395,7 @@ impl Tracker {
 			}
 			match s.tool {
 				Tool::Claude => {
-					let maybe = |w: &WindowInfo| !s.on_one_of(desktops) || w.desktop == s.desktop || s.window == Some(w.hwnd);
+					let maybe = |w: &WindowInfo| !s.on_one_of(desktops) || w.desktop == s.desktop || s.is_recorded(w);
 					!own(s) && !claude.iter().any(|w| w.title == CLAUDE_APP_TITLE && maybe(w))
 				}
 				Tool::Codex => match (codex_threads, s.name.as_deref(), &s.desktop) {
@@ -548,8 +555,9 @@ impl Tracker {
 /// Another session of the same tool, for `place_by_prompt`.
 struct Other {
 	name: String,
-	/// The window its last prompt was typed into, as far as known.
-	typed_in: Option<isize>,
+	/// The window its last prompt was typed into, as far as known, and its
+	/// kind.
+	typed_in: Option<(isize, Evidence)>,
 	ended: bool,
 }
 
@@ -605,9 +613,9 @@ fn place_by_prompt(session: &mut Session, recent: &[WindowInfo], desktops: &[Str
 		if keeps {
 			return session.is_own(w);
 		}
-		let anothers = |o: &Other| {
-			!o.ended && is_titled(w, &o.name) && (!by_prompt_only || session.name.as_ref() != Some(&o.name) || o.typed_in == Some(w.hwnd))
-		};
+		let typed_in = |o: &Other| o.typed_in.is_some_and(|(hwnd, kind)| hwnd == w.hwnd && is_still(tool, kind, w));
+		let anothers =
+			|o: &Other| !o.ended && is_titled(w, &o.name) && (!by_prompt_only || session.name.as_ref() != Some(&o.name) || typed_in(o));
 		!others.iter().any(anothers)
 	};
 	let mut windows = recent.iter().filter(|w| typed_from(tool, &w.process).is_some() && w.desktop.is_some());

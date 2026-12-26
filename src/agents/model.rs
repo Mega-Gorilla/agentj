@@ -4,6 +4,8 @@
 use agentj::protocol;
 use serde::{Deserialize, Serialize};
 
+use super::session::Evidence;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Tool {
 	Claude,
@@ -93,6 +95,8 @@ pub struct View {
 	pub title: Option<String>,
 	/// The window that put it on its desktop, to bring to the front on a jump.
 	pub window: Option<isize>,
+	/// What kind of window that was (`windows::is_still`).
+	pub window_from: Evidence,
 	pub detail: Detail,
 }
 
